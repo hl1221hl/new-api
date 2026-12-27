@@ -154,6 +154,9 @@ type ChannelOtherSettings struct {
 	// off, keyed by route (see pluginkit.RelayRouteKey). Only entries that
 	// differ from the route's default are kept.
 	PluginRoutes map[string]bool `json:"plugin_routes,omitempty"`
+	// TrustZeroUsage trusts explicit all-zero upstream usageMetadata on normally
+	// completed Gemini responses instead of falling back to local token estimation.
+	TrustZeroUsage bool `json:"trust_zero_usage,omitempty"`
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {

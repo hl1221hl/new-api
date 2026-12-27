@@ -53,6 +53,14 @@ function makeLog(other: LogOtherData): UsageLog {
 }
 
 function renderDetails(isAdmin: boolean): void {
+  renderDetailsWithOther(isAdmin, {
+    admin_info: {
+      reject_reason: 'blocked by channel policy',
+    },
+  })
+}
+
+function renderDetailsWithOther(isAdmin: boolean, other: LogOtherData): void {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -63,11 +71,7 @@ function renderDetails(isAdmin: boolean): void {
   render(
     <QueryClientProvider client={queryClient}>
       <DetailsDialog
-        log={makeLog({
-          admin_info: {
-            reject_reason: 'blocked by channel policy',
-          },
-        })}
+        log={makeLog(other)}
         isAdmin={isAdmin}
         isRoot={false}
         open
@@ -97,5 +101,31 @@ describe('usage log reject reason', () => {
 
     expect(screen.queryByText('Reject Reason')).toBeNull()
     expect(screen.queryByText('blocked by channel policy')).toBeNull()
+  })
+})
+
+describe('usage log admin user agent', () => {
+  test('shows admin_info user_agent to admins in log details', () => {
+    renderDetailsWithOther(true, {
+      admin_info: {
+        user_agent: 'claude-cli/2.1.0 (external, cli)',
+      },
+    })
+
+    expect(screen.getByText('User Agent')).toBeInTheDocument()
+    expect(
+      screen.getByText('claude-cli/2.1.0 (external, cli)')
+    ).toBeInTheDocument()
+  })
+
+  test('hides admin_info user_agent from non-admin users', () => {
+    renderDetailsWithOther(false, {
+      admin_info: {
+        user_agent: 'claude-cli/2.1.0 (external, cli)',
+      },
+    })
+
+    expect(screen.queryByText('User Agent')).toBeNull()
+    expect(screen.queryByText('claude-cli/2.1.0 (external, cli)')).toBeNull()
   })
 })

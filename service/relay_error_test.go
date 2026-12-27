@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -323,4 +324,50 @@ func TestShouldDisableChannelIgnoresLocalErrors(t *testing.T) {
 			assert.Equal(t, wantHealth, events[1].Health, "the logged health matches the disable decision")
 		})
 	}
+}
+
+func TestAppendRelayLogAdminInfoRecordsUserAgent(t *testing.T) {
+	t.Run("records trimmed user agent in admin_info", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		req.Header.Set("User-Agent", "  claude-cli/2.1.0 (external, cli)  ")
+		c.Request = req
+
+		other := model.NewLogOther()
+		AppendRelayLogAdminInfo(c, nil, other)
+
+		adminInfo, ok := other.Snapshot()["admin_info"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "claude-cli/2.1.0 (external, cli)", adminInfo["user_agent"])
+	})
+
+	t.Run("omits empty user agent", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		req.Header.Set("User-Agent", "   ")
+		c.Request = req
+
+		other := model.NewLogOther()
+		AppendRelayLogAdminInfo(c, nil, other)
+
+		adminInfo, ok := other.Snapshot()["admin_info"].(map[string]any)
+		require.True(t, ok)
+		assert.NotContains(t, adminInfo, "user_agent")
+	})
+
+	t.Run("caps oversized user agent at 512 runes", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		req.Header.Set("User-Agent", strings.Repeat("a", 600))
+		c.Request = req
+
+		other := model.NewLogOther()
+		AppendRelayLogAdminInfo(c, nil, other)
+
+		adminInfo, ok := other.Snapshot()["admin_info"].(map[string]any)
+		require.True(t, ok)
+		got, ok := adminInfo["user_agent"].(string)
+		require.True(t, ok)
+		assert.Len(t, got, 512)
+	})
 }

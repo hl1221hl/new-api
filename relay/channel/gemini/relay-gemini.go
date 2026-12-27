@@ -253,6 +253,9 @@ func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, r
 		}
 		return *usage
 	}
+	if shouldTrustGeminiZeroUsageResponse(info, response) {
+		return dto.Usage{}
+	}
 	usage = service.ResponseText2Usage(c, geminiResponseUsageText(response), info.UpstreamModelName, info.GetEstimatePromptTokens())
 	if inlineOutput.fillZeroCompletion(usage) {
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
@@ -404,6 +407,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	var usage = &dto.Usage{}
 	var inlineOutput geminiInlineOutput
 	var hasBillableUsageMetadata bool
+	var sawUsageMetadata bool
 	var downstreamStopped bool
 	var streamErr error
 	var accumulatedUsageMetadata *dto.GeminiUsageMetadata
@@ -425,11 +429,14 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		responseText.WriteString(geminiResponseUsageText(&geminiResponse))
 
 		// 更新使用量统计
-		if metadata := geminiResponse.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
-			accumulatedUsageMetadata = dto.MergeGeminiUsageMetadataNonZero(accumulatedUsageMetadata, metadata)
-			mappedUsage := buildUsageFromGeminiMetadata(accumulatedUsageMetadata, info.GetEstimatePromptTokens())
-			*usage = mappedUsage
-			hasBillableUsageMetadata = true
+		if metadata := geminiResponse.GetUsageMetadata(); metadata != nil {
+			sawUsageMetadata = true
+			if dto.HasGeminiUsageMetadataTokens(metadata) {
+				accumulatedUsageMetadata = dto.MergeGeminiUsageMetadataNonZero(accumulatedUsageMetadata, metadata)
+				mappedUsage := buildUsageFromGeminiMetadata(accumulatedUsageMetadata, info.GetEstimatePromptTokens())
+				*usage = mappedUsage
+				hasBillableUsageMetadata = true
+			}
 		}
 
 		if !callback(data, &geminiResponse) {
@@ -445,16 +452,20 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	info.StreamStatus.RequireTerminal()
 
 	if !hasBillableUsageMetadata {
-		if info.ReceivedResponseCount > 0 {
-			usage = service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		} else {
+		if shouldTrustGeminiZeroUsageStream(info, sawUsageMetadata, streamErr, downstreamStopped) {
 			usage = &dto.Usage{}
+		} else {
+			if info.ReceivedResponseCount > 0 {
+				usage = service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+			} else {
+				usage = &dto.Usage{}
+			}
+			if inlineOutput.fillZeroCompletion(usage) {
+				usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+				common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+			}
+			attachEstimatedGeminiBillingUsage(usage)
 		}
-		if inlineOutput.fillZeroCompletion(usage) {
-			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
-		}
-		attachEstimatedGeminiBillingUsage(usage)
 	} else {
 		patchGeminiZeroCompletionUsage(c, info, usage, responseText.String(), inlineOutput)
 	}

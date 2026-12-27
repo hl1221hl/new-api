@@ -1145,3 +1145,168 @@ func TestNativeImageQuotaAtSettlement(t *testing.T) {
 		assert.Nil(t, info.BillingImageCount)
 	})
 }
+
+func TestGeminiTrustZeroUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	oldStreamingTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() {
+		constant.StreamingTimeout = oldStreamingTimeout
+	})
+
+	toolCallFrame := `{"candidates":[{"content":{"parts":[{"functionCall":{"args":{"phase":"right"},"id":"toolu_1","name":"diag_lookup"}}],"role":"model"},"index":0}]}`
+	zeroFinishFrame := `{"candidates":[{"content":{"parts":[],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"candidatesTokenCount":0,"promptTokenCount":0,"totalTokenCount":0}}`
+	zeroNoFinishFrame := `{"candidates":[{"content":{"parts":[{"text":"partial"}],"role":"model"},"index":0}],"usageMetadata":{"candidatesTokenCount":0,"promptTokenCount":0,"totalTokenCount":0}}`
+	noUsageFinishFrame := `{"candidates":[{"content":{"parts":[],"role":"model"},"finishReason":"STOP","index":0}]}`
+
+	for _, tc := range []struct {
+		name           string
+		trustZeroUsage bool
+		streamBody     string
+		clientCancel   bool
+		wantZero       bool
+	}{
+		{
+			name:           "stream explicit zero usage with STOP settles at zero when opted in",
+			trustZeroUsage: true,
+			streamBody:     "data: " + toolCallFrame + "\n\ndata: " + zeroFinishFrame + "\n\n",
+			wantZero:       true,
+		},
+		{
+			name:           "stream explicit zero usage falls back to estimation when opt-in disabled",
+			trustZeroUsage: false,
+			streamBody:     "data: " + toolCallFrame + "\n\ndata: " + zeroFinishFrame + "\n\n",
+			wantZero:       false,
+		},
+		{
+			name:           "stream missing usageMetadata still estimates when opted in",
+			trustZeroUsage: true,
+			streamBody:     "data: " + toolCallFrame + "\n\ndata: " + noUsageFinishFrame + "\n\n",
+			wantZero:       false,
+		},
+		{
+			name:           "truncated stream without finishReason still estimates when opted in",
+			trustZeroUsage: true,
+			streamBody:     "data: " + zeroNoFinishFrame + "\n\n",
+			wantZero:       false,
+		},
+		{
+			name:           "downstream cancel still estimates when opted in",
+			trustZeroUsage: true,
+			streamBody:     "data: " + toolCallFrame + "\n\ndata: " + zeroFinishFrame + "\n\n",
+			clientCancel:   true,
+			wantZero:       false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse", nil).WithContext(ctx)
+
+			info := &relaycommon.RelayInfo{
+				RelayMode:       relaymode.RelayModeGemini,
+				RelayFormat:     types.RelayFormatGemini,
+				OriginModelName: "gemini-4-neon",
+				ChannelMeta: &relaycommon.ChannelMeta{
+					UpstreamModelName: "gemini-4-neon",
+					ChannelOtherSettings: dto.ChannelOtherSettings{
+						TrustZeroUsage: tc.trustZeroUsage,
+					},
+				},
+			}
+			info.SetEstimatePromptTokens(12000)
+
+			resp := &http.Response{Body: io.NopCloser(strings.NewReader(tc.streamBody))}
+			usage, apiErr := geminiStreamHandler(c, info, resp, func(_ string, _ *dto.GeminiChatResponse) bool {
+				if tc.clientCancel {
+					cancel()
+					return false
+				}
+				return true
+			})
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			if tc.wantZero {
+				assert.Equal(t, 0, usage.PromptTokens)
+				assert.Equal(t, 0, usage.CompletionTokens)
+				assert.Equal(t, 0, usage.TotalTokens)
+				assert.Nil(t, usage.BillingUsage)
+				assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+			} else {
+				assert.Equal(t, 12000, usage.PromptTokens)
+				require.NotNil(t, usage.BillingUsage)
+				assert.True(t, usage.BillingUsage.Estimated)
+				assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name           string
+		trustZeroUsage bool
+		body           string
+		wantZero       bool
+	}{
+		{
+			name:           "non-stream explicit zero usage with STOP settles at zero when opted in",
+			trustZeroUsage: true,
+			body:           `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":0,"totalTokenCount":0}}`,
+			wantZero:       true,
+		},
+		{
+			name:           "non-stream explicit zero usage falls back when opt-in disabled",
+			trustZeroUsage: false,
+			body:           `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":0,"totalTokenCount":0}}`,
+			wantZero:       false,
+		},
+		{
+			name:           "non-stream without finishReason still estimates when opted in",
+			trustZeroUsage: true,
+			body:           `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":0,"totalTokenCount":0}}`,
+			wantZero:       false,
+		},
+		{
+			name:           "non-stream missing usageMetadata still estimates when opted in",
+			trustZeroUsage: true,
+			body:           `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`,
+			wantZero:       false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-4-neon:generateContent", nil)
+
+			info := &relaycommon.RelayInfo{
+				RelayMode:       relaymode.RelayModeGemini,
+				RelayFormat:     types.RelayFormatGemini,
+				OriginModelName: "gemini-4-neon",
+				ChannelMeta: &relaycommon.ChannelMeta{
+					UpstreamModelName: "gemini-4-neon",
+					ChannelOtherSettings: dto.ChannelOtherSettings{
+						TrustZeroUsage: tc.trustZeroUsage,
+					},
+				},
+			}
+			info.SetEstimatePromptTokens(12000)
+
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))}
+			usage, apiErr := GeminiTextGenerationHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			if tc.wantZero {
+				assert.Equal(t, 0, usage.PromptTokens)
+				assert.Equal(t, 0, usage.CompletionTokens)
+				assert.Equal(t, 0, usage.TotalTokens)
+				assert.Nil(t, usage.BillingUsage)
+				assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+			} else {
+				assert.Equal(t, 12000, usage.PromptTokens)
+				require.NotNil(t, usage.BillingUsage)
+				assert.True(t, usage.BillingUsage.Estimated)
+				assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+			}
+		})
+	}
+}

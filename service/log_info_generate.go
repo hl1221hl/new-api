@@ -98,6 +98,14 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 	if events := RequestPolicy(ctx).Events(); len(events) > 0 {
 		other.SetAdmin("request_policy", events)
 	}
+	if ctx.Request != nil {
+		if ua := strings.TrimSpace(ctx.Request.UserAgent()); ua != "" {
+			if runes := []rune(ua); len(runes) > 512 {
+				ua = string(runes[:512])
+			}
+			other.SetAdmin("user_agent", ua)
+		}
+	}
 }
 
 func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelRatio, groupRatio, completionRatio float64,
