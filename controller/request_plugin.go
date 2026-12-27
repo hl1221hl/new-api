@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/match"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 
 	"github.com/gin-gonic/gin"
@@ -53,6 +54,8 @@ func GetRequestPluginInstances(c *gin.Context) {
 			bindable[i] = instance
 		}
 		instances = bindable
+	} else {
+		instances = maskRequestPluginInstances(instances)
 	}
 	common.ApiSuccess(c, gin.H{"instances": instances})
 }
@@ -83,7 +86,17 @@ func UpdateRequestPluginInstances(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccess(c, gin.H{"instances": instances})
+	common.ApiSuccess(c, gin.H{"instances": maskRequestPluginInstances(instances)})
+}
+
+func maskRequestPluginInstances(instances []request_plugin_setting.Instance) []request_plugin_setting.Instance {
+	masked := make([]request_plugin_setting.Instance, len(instances))
+	for i, instance := range instances {
+		plugin, _ := jsplugin.DefaultRegistry.GetIgnoringMasterSwitch(instance.Plugin)
+		instance.Config = service.MaskRequestPluginConfig(plugin, instance.Config)
+		masked[i] = instance
+	}
+	return masked
 }
 
 // normalizeRequestPluginInstances checks an instance list and returns it as
@@ -180,14 +193,23 @@ func normalizeRequestPluginInstances(instances []request_plugin_setting.Instance
 			if instance.Enabled {
 				return nil, common.NewMessage("Plugin {{plugin}} is not installed or is turned off", map[string]any{"plugin": instance.Plugin})
 			}
+			if saved.Plugin == instance.Plugin {
+				if restored, err := service.ResolveRequestPluginSecretMasks(nil, instance.Config, saved.Config); err == nil {
+					instance.Config = restored
+				}
+			}
 			normalized = append(normalized, instance)
 			continue
 		}
-		config, err := plugin.ValidateConfig(instance.Config)
+		var savedConfig json.RawMessage
+		if saved.Plugin == instance.Plugin {
+			savedConfig = saved.Config
+		}
+		encrypted, err := service.ValidateAndEncryptRequestPluginConfig(plugin, instance.Config, savedConfig)
 		if err != nil {
 			return nil, common.NewMessage("Request plugin instance {{name}} has an invalid config: {{error}}", map[string]any{"name": instance.Name, "error": err.Error()})
 		}
-		instance.Config = config
+		instance.Config = encrypted
 		normalized = append(normalized, instance)
 	}
 	return normalized, nil

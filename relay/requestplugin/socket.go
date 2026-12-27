@@ -667,6 +667,7 @@ func (r *Realtime) report(response *realtimeResponse, usage *dto.RealtimeUsage, 
 		size:     int64(len(kept)),
 		record: reportRecord{
 			RequestID:      r.request,
+			UserAgent:      extractReportUserAgent(r.c),
 			StartedAt:      response.started.UnixMilli(),
 			DurationMs:     time.Since(response.started).Milliseconds(),
 			RequestPlugins: pending,

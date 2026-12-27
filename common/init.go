@@ -63,6 +63,9 @@ func InitEnv() {
 		CryptoSecret = os.Getenv("CRYPTO_SECRET")
 	} else {
 		CryptoSecret = SessionSecret
+		if os.Getenv("SESSION_SECRET") == "" {
+			initialEphemeralCryptoSecret = CryptoSecret
+		}
 	}
 	if err := InitSessionCookieSettings(); err != nil {
 		log.Fatal(err)

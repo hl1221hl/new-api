@@ -455,10 +455,11 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		}
 		request.Media = append(request.Media, entry)
 	}
+	cfg := runtimeInstanceConfig(plugin, instance.Config)
 	hookCtx := ctx
 	if call.Stage == StageIngress || call.Stage == StageEgress {
 		// They may reach the instance's own service, such as a moderation API.
-		hookCtx = jsplugin.WithFetcher(ctx, service.RequestPluginFetcher(plugin, instance.Config))
+		hookCtx = jsplugin.WithFetcher(ctx, service.RequestPluginFetcher(plugin, cfg))
 	}
 	attachments := newCallMedia(&p.media, view, media, call.form)
 	result, err := plugin.CallTransform(hookCtx, jsplugin.TransformContext{
@@ -474,7 +475,7 @@ func (p *Plan) runInstance(ctx context.Context, call Call, instance *request_plu
 		Token:         call.Token,
 		Instance:      jsplugin.TransformInstance{ID: instance.ID, Name: instance.Name},
 		// Saving the instance validated its config and applied the defaults.
-		Config:        instance.Config,
+		Config:        cfg,
 		Media:         attachments,
 		MediaReadHash: instance.MediaReadHash,
 	}, request)

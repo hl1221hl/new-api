@@ -449,6 +449,9 @@ function parseConfigText(
         },
       }
     }
+    if (field.format === 'password' && text === '••••••••') {
+      return { value: text }
+    }
     // A text within the limit in UTF-16 units is within it in characters
     // too, so a long keyword list is not split up on every keystroke.
     const length =

@@ -370,6 +370,66 @@ test('a key field hides what is typed until the toggle shows it', async () => {
   expect(key).toHaveAttribute('type', 'text')
 })
 
+test('a masked password placeholder bypasses minLength/maxLength validation so other fields remain editable', async () => {
+  const boundedPlugin: TaskPlugin = {
+    ...moderationPlugin,
+    key: 'bounded-secret',
+    name: 'Bounded secret',
+    configSchema: {
+      type: 'object',
+      required: ['url'],
+      properties: {
+        url: {
+          type: 'string',
+          title: 'Endpoint',
+          format: 'url',
+          default: 'https://example.com/hook',
+        },
+        apiKey: {
+          type: 'string',
+          title: 'API key',
+          format: 'password',
+          minLength: 16,
+        },
+      },
+    },
+  }
+  const user = userEvent.setup()
+  const onSave = vi.fn<(instance: RequestPluginInstance) => void>()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RequestPluginInstanceEditor
+        open
+        instance={{
+          id: 'rp_bounded',
+          name: 'Bounded',
+          plugin: 'bounded-secret',
+          enabled: true,
+          global: true,
+          groups: [],
+          models: [],
+          config: { url: 'https://example.com/hook', apiKey: '••••••••' },
+        }}
+        plugins={[boundedPlugin]}
+        instanceCounts={{}}
+        groups={[]}
+        models={[]}
+        saving={false}
+        onOpenChange={() => {}}
+        onSave={onSave}
+      />
+    </QueryClientProvider>
+  )
+  const dialog = screen.getByRole('dialog')
+  expect(within(dialog).queryByRole('alert')).toBeNull()
+  await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+  expect(onSave).toHaveBeenCalledTimes(1)
+  expect(onSave.mock.calls[0][0].config).toEqual({
+    url: 'https://example.com/hook',
+    apiKey: '••••••••',
+  })
+})
+
 test('a plugin that may be skipped says so instead of asking whether failures refuse requests', async () => {
   const { dialog } = await openEditor('Image compress')
 

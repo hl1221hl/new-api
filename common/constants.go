@@ -33,8 +33,15 @@ var DefaultCollapseSidebar = false // default value of collapse sidebar
 // Any options with "Secret", "Token" in its key won't be return by GetOptions
 
 var SessionSecret = uuid.New().String()
-var CryptoSecret = uuid.New().String()
+var initialEphemeralCryptoSecret = uuid.New().String()
+var CryptoSecret = initialEphemeralCryptoSecret
 var SessionCookieSecure = false
+
+// HasPersistentCryptoSecret reports whether CryptoSecret was explicitly configured
+// (via CRYPTO_SECRET or SESSION_SECRET) rather than generated ephemerally for this process.
+func HasPersistentCryptoSecret() bool {
+	return CryptoSecret != "" && CryptoSecret != initialEphemeralCryptoSecret
+}
 
 // DefaultLanguage is the DEFAULT_LANGUAGE environment variable: the language of
 // server log lines and of text for a reader who states no language: en, zh-CN

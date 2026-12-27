@@ -375,6 +375,7 @@ func (r *replyCheck) releaseAll() {
 // steps and the record.
 func (r *replyCheck) callTarget(target *replyTarget, outputs []jsplugin.ReplyOutput) (jsplugin.ReplyResult, error) {
 	call := r.call
+	cfg := runtimeInstanceConfig(target.plugin, target.instance.Config)
 	tctx := jsplugin.TransformContext{
 		Stage:         StageReply,
 		Format:        call.Format,
@@ -387,9 +388,9 @@ func (r *replyCheck) callTarget(target *replyTarget, outputs []jsplugin.ReplyOut
 		User:          call.User,
 		Token:         call.Token,
 		Instance:      jsplugin.TransformInstance{ID: target.instance.ID, Name: target.instance.Name},
-		Config:        target.instance.Config,
+		Config:        cfg,
 	}
-	ctx := jsplugin.WithFetcher(r.ctx, service.RequestPluginFetcher(target.plugin, target.instance.Config))
+	ctx := jsplugin.WithFetcher(r.ctx, service.RequestPluginFetcher(target.plugin, cfg))
 	started := time.Now()
 	result, err := target.plugin.CallReply(ctx, tctx, r.stream, outputs)
 	target.duration += time.Since(started)

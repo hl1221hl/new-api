@@ -122,6 +122,7 @@ type reportRecord struct {
 	RequestID       string                            `json:"requestId"`
 	User            reportUser                        `json:"user"`
 	Token           reportToken                       `json:"token"`
+	UserAgent       string                            `json:"userAgent,omitempty"`
 	StartedAt       int64                             `json:"startedAt"`
 	DurationMs      int64                             `json:"durationMs"`
 	FirstResponseMs *int64                            `json:"firstResponseMs,omitempty"`
@@ -287,6 +288,7 @@ func Report(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInf
 			RequestID:      c.GetString(common.RequestIdKey),
 			User:           reportUser{ID: c.GetInt("id"), Username: c.GetString("username")},
 			Token:          reportToken{ID: c.GetInt("token_id"), Name: c.GetString("token_name")},
+			UserAgent:      extractReportUserAgent(c),
 			StartedAt:      started.UnixMilli(),
 			DurationMs:     time.Since(started).Milliseconds(),
 			RequestPlugins: slices.Clone(pluginRecord),
@@ -370,9 +372,10 @@ func (job *reportJob) run() {
 	}
 	for _, target := range job.targets {
 		tctx := job.tctx
+		cfg := runtimeInstanceConfig(target.plugin, target.instance.Config)
 		tctx.Instance = jsplugin.TransformInstance{ID: target.instance.ID, Name: target.instance.Name}
-		tctx.Config = target.instance.Config
-		ctx := jsplugin.WithFetcher(context.Background(), service.RequestPluginFetcher(target.plugin, target.instance.Config))
+		tctx.Config = cfg
+		ctx := jsplugin.WithFetcher(context.Background(), service.RequestPluginFetcher(target.plugin, cfg))
 		if err := target.plugin.CallReport(ctx, tctx, encoded); err != nil {
 			class := jsplugin.TransformErrorFailed
 			var transformErr *jsplugin.TransformError
@@ -506,4 +509,34 @@ func (q *reportQueue) drop() {
 		return
 	}
 	logger.LogWarn(context.Background(), common.LogText("request plugin report queue is full; %d requests were dropped", q.dropped.Swap(0)))
+}
+
+func runtimeInstanceConfig(plugin *jsplugin.LoadedPlugin, config json.RawMessage) json.RawMessage {
+	decrypted, err := service.DecryptRequestPluginConfig(plugin, config)
+	if err != nil {
+		key := ""
+		if plugin != nil {
+			key = plugin.Meta.Key
+		}
+		logger.LogWarn(context.Background(), common.LogText("request plugin %s config decrypt failed: %v", key, err))
+		if len(decrypted) > 0 {
+			return decrypted
+		}
+		return json.RawMessage("{}")
+	}
+	return decrypted
+}
+
+func extractReportUserAgent(c *gin.Context) string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	ua := strings.TrimSpace(c.Request.UserAgent())
+	if len(ua) <= 512 {
+		return ua
+	}
+	if runes := []rune(ua); len(runes) > 512 {
+		return string(runes[:512])
+	}
+	return ua
 }
