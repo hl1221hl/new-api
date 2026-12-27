@@ -86,6 +86,7 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
     modelCheck,
     websocket,
     noChargeEmptyFailure,
+    trustZeroUsage,
   ] = useWatch({
     control: form.control,
     name: [
@@ -95,6 +96,7 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       'upstream_model_update_check_enabled',
       'responses_websocket_enabled',
       'no_charge_empty_failure',
+      'trust_zero_usage',
     ],
   })
   const [noChargeConfirmOpen, setNoChargeConfirmOpen] = useState(false)
@@ -104,7 +106,8 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       | 'pass_through_body_enabled'
       | 'upstream_model_update_check_enabled'
       | 'responses_websocket_enabled'
-      | 'no_charge_empty_failure',
+      | 'no_charge_empty_failure'
+      | 'trust_zero_usage',
     value: boolean
   ) => form.setValue(name, value, { shouldDirty: true, shouldValidate: true })
   // The header switch is a shortcut for the "*" rule in Request Header
@@ -175,6 +178,19 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       },
       disabled: sensitiveDisabled,
     })
+    if (props.channelType === 24 || props.channelType === 41) {
+      options.push({
+        key: 'trust-zero-usage',
+        label: t('Trust zero usage'),
+        description: t(
+          'Bill zero when a normally completed Gemini response explicitly returns all-zero usageMetadata instead of estimating locally'
+        ),
+        checked: trustZeroUsage === true,
+        warnWhenOn: true,
+        onCheckedChange: (value) => setOption('trust_zero_usage', value),
+        disabled: sensitiveDisabled,
+      })
+    }
   }
 
   // Waiving these failures leaves the operator paying any upstream charge for

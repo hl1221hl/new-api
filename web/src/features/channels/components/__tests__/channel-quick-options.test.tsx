@@ -451,3 +451,74 @@ describe('responses websocket quick option', () => {
     }
   )
 })
+
+describe('trust zero usage quick option', () => {
+  const TRUST_ZERO_SWITCH = { name: /Trust zero usage/ }
+
+  test.each([24, 41])(
+    'shows the switch on Gemini/Vertex channel type %i and toggles it',
+    async (channelType) => {
+      const user = userEvent.setup()
+      const saved: ChannelFormValues[] = []
+      render(
+        <QuickOptionsHarness
+          channelType={channelType}
+          confirm={() => Promise.resolve(true)}
+          onSave={(v) => saved.push(v)}
+        />
+      )
+      const toggle = screen.getByRole('switch', TRUST_ZERO_SWITCH)
+      expect(toggle).not.toBeChecked()
+      await user.click(toggle)
+      expect(toggle).toBeChecked()
+      expect(toggle).toHaveClass('data-checked:bg-warning')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(saved).toHaveLength(1))
+      expect(saved[0].trust_zero_usage).toBe(true)
+    }
+  )
+
+  test('hides the switch on non-Gemini channel types', () => {
+    render(
+      <QuickOptionsHarness
+        channelType={14}
+        confirm={() => Promise.resolve(true)}
+      />
+    )
+    expect(
+      screen.queryByRole('switch', TRUST_ZERO_SWITCH)
+    ).not.toBeInTheDocument()
+  })
+
+  test.each([true, false])(
+    'trust_zero_usage %s survives create, update and reload, and is omitted when off',
+    (enabled) => {
+      const channel = channelSchema.parse({
+        id: 79,
+        name: 'Gemini channel',
+        type: 24,
+        key: '',
+        status: 1,
+        created_time: 0,
+        test_time: 0,
+        response_time: 0,
+        balance_updated_time: 0,
+        settings: JSON.stringify(enabled ? { trust_zero_usage: true } : {}),
+      })
+      const values = transformChannelToFormDefaults(channel)
+      expect(values.trust_zero_usage).toBe(enabled)
+      const payloads = [
+        transformFormDataToCreatePayload(values).channel,
+        transformFormDataToUpdatePayload(values, channel.id),
+      ]
+      for (const payload of payloads) {
+        const settings = JSON.parse(payload.settings ?? '{}')
+        expect(settings.trust_zero_usage).toBe(enabled ? true : undefined)
+        expect(
+          transformChannelToFormDefaults({ ...channel, ...payload })
+            .trust_zero_usage
+        ).toBe(enabled)
+      }
+    }
+  )
+})
