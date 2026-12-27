@@ -14,8 +14,8 @@ const TRUNCATED_SUFFIX_BYTES = utf8Encoder ? utf8Encoder.encode(TRUNCATED_SUFFIX
 
 export const meta = {
   apiVersion: 1,
-  key: "es-log-reporter",
-  name: { en: "Elasticsearch log reporter", zh: "Elasticsearch 日志上报" },
+  key: "ay-es-log-reporter",
+  name: { en: "AY Elasticsearch log reporter", zh: "爱用 Elasticsearch 日志上报" },
   description: {
     en: "Asynchronously ships flat usage analytics and raw request/response bodies to Elasticsearch",
     zh: "异步上报扁平分析字段与原始请求/响应体至 Elasticsearch，故障不影响主链路",

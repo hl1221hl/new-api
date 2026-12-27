@@ -26,7 +26,7 @@ import (
 
 func registerESLogReporterPlugin(t *testing.T) *jsplugin.LoadedPlugin {
 	t.Helper()
-	source, err := os.ReadFile(filepath.Join("..", "..", "plugins", "custom", "es-log-reporter", "plugin.js"))
+	source, err := os.ReadFile(filepath.Join("..", "..", "plugins", "custom", "ay-es-log-reporter", "plugin.js"))
 	require.NoError(t, err)
 	plugin, err := jsplugin.DefaultRegistry.Register(string(source), jsplugin.Options{})
 	require.NoError(t, err)
@@ -82,7 +82,7 @@ func TestESLogReporterPluginClaudeStreamFailoverAndEncryptedPassword(t *testing.
 	require.NoError(t, err)
 	assert.NotContains(t, string(encrypted), "super-secret-es-pass")
 
-	setInstances(t, `[{"id":"es1","name":"ES Log","plugin":"es-log-reporter","enabled":true,"global":true,"config":`+string(encrypted)+`}]`)
+	setInstances(t, `[{"id":"es1","name":"ES Log","plugin":"ay-es-log-reporter","enabled":true,"global":true,"config":`+string(encrypted)+`}]`)
 
 	started := time.Now().Add(-500 * time.Millisecond)
 	reqBody := `{
@@ -193,7 +193,7 @@ func TestESLogReporterPluginOversizedPayloadTruncatesToValidJSON(t *testing.T) {
 	require.NoError(t, err)
 	validated, err := plugin.ValidateConfig(rawCfg)
 	require.NoError(t, err)
-	setInstances(t, `[{"id":"es2","name":"ES Big","plugin":"es-log-reporter","enabled":true,"global":true,"config":`+string(validated)+`}]`)
+	setInstances(t, `[{"id":"es2","name":"ES Big","plugin":"ay-es-log-reporter","enabled":true,"global":true,"config":`+string(validated)+`}]`)
 
 	// Build a >1.1 MiB request with quotes and CJK characters that expand during JSON escaping
 	hugeText := strings.Repeat(`中文"引号"测试\n`, 70000)
@@ -247,7 +247,7 @@ func TestESLogReporterPluginUserFiltering(t *testing.T) {
 	require.NoError(t, err)
 	validated, err := plugin.ValidateConfig(rawCfg)
 	require.NoError(t, err)
-	setInstances(t, `[{"id":"es3","name":"ES Filter","plugin":"es-log-reporter","enabled":true,"global":true,"config":`+string(validated)+`}]`)
+	setInstances(t, `[{"id":"es3","name":"ES Filter","plugin":"ay-es-log-reporter","enabled":true,"global":true,"config":`+string(validated)+`}]`)
 
 	// Non-matching user -> skipped
 	c1, _ := reportContext(t, `{"model":"gpt","messages":[{"role":"user","content":"skip"}]}`, time.Now())
