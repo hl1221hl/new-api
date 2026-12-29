@@ -154,6 +154,7 @@ export interface ChannelOtherSettings {
   /** The values of the bound plugin's channel settings (type 61). */
   plugin_config?: Record<string, unknown>
   trust_zero_usage?: boolean
+  billing_ratio?: number
 }
 
 export interface AdvancedCustomConfig {

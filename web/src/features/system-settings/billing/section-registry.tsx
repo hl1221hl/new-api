@@ -70,6 +70,8 @@ const BILLING_SECTIONS = [
               settings['quota_setting.pre_consume_multiplier'],
             enable_free_model_pre_consume:
               settings['quota_setting.enable_free_model_pre_consume'],
+            channel_billing_ratio_enabled:
+              settings['quota_setting.channel_billing_ratio_enabled'],
           },
         }}
         complianceConfirmed={

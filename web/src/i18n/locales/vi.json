@@ -7850,6 +7850,18 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Billing Ratio": "Tỷ lệ tính phí",
+    "Follow Group": "Theo nhóm",
+    "Follows group ratio": "Sử dụng tỷ lệ của nhóm",
+    "Free (0x)": "Miễn phí (0x)",
+    "Channel Billing Ratio": "Tỷ lệ tính phí kênh",
+    "Leave empty to follow group ratio": "Để trống để sử dụng tỷ lệ nhóm",
+    "Optional channel-level multiplier (0–10000). Set to 0 for a free channel, or leave empty to follow the group ratio. Takes effect only when Channel Billing Ratio is enabled in Billing Settings.": "Hệ số tùy chọn theo kênh (0–10000). Đặt 0 cho kênh miễn phí, hoặc để trống để dùng tỷ lệ nhóm. Chỉ có hiệu lực khi bật Tỷ lệ tính phí theo kênh trong Cài đặt thanh toán.",
+    "Billing ratio must be a number between 0 and 10000": "Tỷ lệ tính phí phải là một số từ 0 đến 10000",
+    "Enable Channel Billing Ratio": "Bật tỷ lệ tính phí theo kênh",
+    "When enabled, requests routed to a channel with a configured billing ratio use that ratio instead of the group ratio (channels without one fall back to the group ratio). /api/pricing remains a group-level reference, and in-flight async tasks or existing WebSocket connections keep their initial ratio until completed or reconnected.": "Khi bật, yêu cầu đi qua kênh đã cấu hình tỷ lệ tính phí sẽ ưu tiên dùng tỷ lệ của kênh thay cho tỷ lệ nhóm (kênh chưa cấu hình sẽ quay về tỷ lệ nhóm). /api/pricing vẫn là giá tham khảo theo nhóm; các tác vụ bất đồng bộ đang chạy và kết nối WebSocket hiện có sẽ giữ tỷ lệ ban đầu cho đến khi hoàn tất hoặc kết nối lại.",
+    "Channel Ratio": "Tỷ lệ kênh",
+    "Original Group Ratio": "Tỷ lệ nhóm ban đầu"
   }
 }

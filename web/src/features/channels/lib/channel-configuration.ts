@@ -88,6 +88,7 @@ const CONFIGURATION_BLOCKS = {
   extraSettings: {
     section: 'other',
     fields: [
+      'billing_ratio',
       'proxy',
       'http_protocol',
       'http2_connection_shards',
@@ -193,6 +194,7 @@ export function getChannelConfigurationState(
           (values.type === 14 && values.claude_beta_query)))
     ),
     extraSettings: Boolean(
+      values.billing_ratio?.trim() ||
       values.proxy?.trim() ||
       (values.http_protocol && values.http_protocol !== 'auto') ||
       (values.http2_connection_shards ?? 1) > 1 ||

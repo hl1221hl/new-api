@@ -2,6 +2,7 @@ package dto
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -738,4 +739,49 @@ func TestChannelOtherSettingsValidateToolLossPolicy(t *testing.T) {
 	err := (&ChannelOtherSettings{ToolLossPolicy: "drop"}).ValidateToolLossPolicy()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tool_loss_policy")
+}
+
+func TestChannelOtherSettingsValidateBillingRatio(t *testing.T) {
+	floatPtr := func(v float64) *float64 { return &v }
+
+	require.NoError(t, (*ChannelOtherSettings)(nil).ValidateBillingRatio())
+	require.NoError(t, (&ChannelOtherSettings{}).ValidateBillingRatio())
+
+	for _, tc := range []struct {
+		name    string
+		ratio   float64
+		wantErr bool
+	}{
+		{name: "explicit zero", ratio: 0},
+		{name: "fractional", ratio: 0.25},
+		{name: "upper bound", ratio: MaxChannelBillingRatio},
+		{name: "negative", ratio: -0.01, wantErr: true},
+		{name: "above upper bound", ratio: MaxChannelBillingRatio + 0.01, wantErr: true},
+		{name: "nan", ratio: math.NaN(), wantErr: true},
+		{name: "pos inf", ratio: math.Inf(1), wantErr: true},
+		{name: "neg inf", ratio: math.Inf(-1), wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := (&ChannelOtherSettings{BillingRatio: floatPtr(tc.ratio)}).ValidateBillingRatio()
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "billing_ratio")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	// Explicit 0 must serialize and deserialize as non-nil; nil must be omitted.
+	zeroRaw, err := json.Marshal(ChannelOtherSettings{BillingRatio: floatPtr(0)})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"billing_ratio":0}`, string(zeroRaw))
+	var decoded ChannelOtherSettings
+	require.NoError(t, json.Unmarshal(zeroRaw, &decoded))
+	require.NotNil(t, decoded.BillingRatio)
+	assert.Equal(t, 0.0, *decoded.BillingRatio)
+
+	emptyRaw, err := json.Marshal(ChannelOtherSettings{})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{}`, string(emptyRaw))
 }

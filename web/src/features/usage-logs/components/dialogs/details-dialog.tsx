@@ -69,12 +69,21 @@ import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
+import {
+  formatLogQuota,
+  formatRatioCompact,
+  formatTokens,
+  formatUseTime,
+} from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
+import {
+  getLogBillingRatioLabelKey,
+  resolveLogBillingRatio,
+} from '../../lib/billing-ratio'
 import {
   parseLogOther,
   getParamOverrideActionLabel,
@@ -242,14 +251,25 @@ function BillingBreakdown(props: {
     }
   }
 
-  const userGR = other.user_group_ratio
-  const isUserGR = userGR != null && Number.isFinite(userGR) && userGR !== -1
-  const effectiveGR = isUserGR ? userGR : other.group_ratio
-  if (effectiveGR != null && Number.isFinite(effectiveGR)) {
-    rows.push({
-      label: isUserGR ? t('User Exclusive Ratio') : t('Group Ratio'),
-      value: `${formatRatio(effectiveGR)}x`,
-    })
+  const resolvedRatio = resolveLogBillingRatio(other)
+  if (resolvedRatio) {
+    if (resolvedRatio.source === 'channel') {
+      rows.push({
+        label: t('Channel Ratio'),
+        value: `${formatRatioCompact(resolvedRatio.ratio)}x`,
+      })
+      if (resolvedRatio.originalGroupRatio != null) {
+        rows.push({
+          label: t('Original Group Ratio'),
+          value: `${formatRatioCompact(resolvedRatio.originalGroupRatio)}x`,
+        })
+      }
+    } else {
+      rows.push({
+        label: t(getLogBillingRatioLabelKey(resolvedRatio.source)),
+        value: `${formatRatio(resolvedRatio.ratio)}x`,
+      })
+    }
   }
 
   if (

@@ -2,11 +2,13 @@ package helper
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -18,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -802,3 +805,110 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+func TestHandleGroupRatioChannelBillingRatio(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	saved := config.GlobalConfig.ExportAllConfigs()
+	savedModelRatios := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(saved))
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(savedModelRatios))
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"legacy-ratio-model":1.0}`))
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"group_ratio_setting.group_ratio":             `{"default":1.5}`,
+		"group_ratio_setting.group_group_ratio":       `{"vip":{"default":2.0}}`,
+		"quota_setting.enable_free_model_pre_consume": "false",
+	}))
+
+	floatPtr := func(v float64) *float64 { return &v }
+
+	t.Run("global switch disabled preserves legacy group and user_group ratio", func(t *testing.T) {
+		common.OptionMapRWMutex.Lock()
+		operation_setting.GetQuotaSetting().ChannelBillingRatioEnabled = false
+		common.OptionMapRWMutex.Unlock()
+
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		common.SetContextKey(ctx, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{BillingRatio: floatPtr(0)})
+		info := &relaycommon.RelayInfo{UserGroup: "vip", UsingGroup: "default", ChannelMeta: nil}
+
+		got := HandleGroupRatio(ctx, info)
+		assert.Equal(t, 2.0, got.GroupRatio)
+		assert.True(t, got.HasSpecialRatio)
+		assert.Equal(t, 2.0, got.GroupSpecialRatio)
+		assert.Empty(t, got.RatioSource)
+		assert.Nil(t, got.ChannelBillingRatio)
+	})
+
+	t.Run("global switch enabled overrides group and user_group without ChannelMeta", func(t *testing.T) {
+		common.OptionMapRWMutex.Lock()
+		operation_setting.GetQuotaSetting().ChannelBillingRatioEnabled = true
+		common.OptionMapRWMutex.Unlock()
+
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		common.SetContextKey(ctx, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{BillingRatio: floatPtr(0.5)})
+		info := &relaycommon.RelayInfo{UserGroup: "vip", UsingGroup: "default", ChannelMeta: nil}
+
+		got := HandleGroupRatio(ctx, info)
+		assert.Equal(t, 0.5, got.GroupRatio)
+		assert.False(t, got.HasSpecialRatio)
+		assert.Equal(t, -1.0, got.GroupSpecialRatio)
+		assert.Equal(t, hosttypes.RatioSourceChannel, got.RatioSource)
+		assert.Equal(t, 2.0, got.OriginalGroupRatio)
+		require.NotNil(t, got.ChannelBillingRatio)
+		assert.Equal(t, 0.5, *got.ChannelBillingRatio)
+	})
+
+	t.Run("explicit zero channel ratio marks FreeModel when free pre-consume disabled", func(t *testing.T) {
+		common.OptionMapRWMutex.Lock()
+		operation_setting.GetQuotaSetting().ChannelBillingRatioEnabled = true
+		common.OptionMapRWMutex.Unlock()
+
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		common.SetContextKey(ctx, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{BillingRatio: floatPtr(0)})
+		info := &relaycommon.RelayInfo{OriginModelName: "legacy-ratio-model", UserGroup: "default", UsingGroup: "default", ChannelMeta: nil}
+
+		price, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+		require.NoError(t, err)
+		assert.True(t, price.FreeModel)
+		assert.Zero(t, price.QuotaToPreConsume)
+		assert.Equal(t, 0.0, price.GroupRatioInfo.GroupRatio)
+		assert.Equal(t, hosttypes.RatioSourceChannel, price.GroupRatioInfo.RatioSource)
+		assert.Equal(t, 1.5, price.GroupRatioInfo.OriginalGroupRatio)
+		require.NotNil(t, price.GroupRatioInfo.ChannelBillingRatio)
+		assert.Equal(t, 0.0, *price.GroupRatioInfo.ChannelBillingRatio)
+	})
+
+	t.Run("unset or invalid runtime billing_ratio safely falls back to group ratio", func(t *testing.T) {
+		common.OptionMapRWMutex.Lock()
+		operation_setting.GetQuotaSetting().ChannelBillingRatioEnabled = true
+		common.OptionMapRWMutex.Unlock()
+
+		for _, tc := range []struct {
+			name      string
+			ratio     *float64
+			userGroup string
+			wantRatio float64
+			wantSrc   string
+		}{
+			{name: "nil falls back to group", ratio: nil, userGroup: "default", wantRatio: 1.5, wantSrc: hosttypes.RatioSourceGroup},
+			{name: "nil falls back to user_group", ratio: nil, userGroup: "vip", wantRatio: 2.0, wantSrc: hosttypes.RatioSourceUserGroup},
+			{name: "negative falls back", ratio: floatPtr(-1), userGroup: "default", wantRatio: 1.5, wantSrc: hosttypes.RatioSourceGroup},
+			{name: "nan falls back", ratio: floatPtr(math.NaN()), userGroup: "default", wantRatio: 1.5, wantSrc: hosttypes.RatioSourceGroup},
+			{name: "inf falls back", ratio: floatPtr(math.Inf(1)), userGroup: "default", wantRatio: 1.5, wantSrc: hosttypes.RatioSourceGroup},
+			{name: "over max falls back", ratio: floatPtr(dto.MaxChannelBillingRatio + 1), userGroup: "default", wantRatio: 1.5, wantSrc: hosttypes.RatioSourceGroup},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+				common.SetContextKey(ctx, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{BillingRatio: tc.ratio})
+				info := &relaycommon.RelayInfo{UserGroup: tc.userGroup, UsingGroup: "default"}
+				got := HandleGroupRatio(ctx, info)
+				assert.Equal(t, tc.wantRatio, got.GroupRatio)
+				assert.Equal(t, tc.wantSrc, got.RatioSource)
+				assert.Equal(t, tc.wantRatio, got.OriginalGroupRatio)
+				assert.Nil(t, got.ChannelBillingRatio)
+			})
+		}
+	})
+}

@@ -7850,6 +7850,18 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Billing Ratio": "計費倍率",
+    "Follow Group": "跟隨分組",
+    "Follows group ratio": "未配置，跟隨分組倍率",
+    "Free (0x)": "免費 (0x)",
+    "Channel Billing Ratio": "渠道計費倍率",
+    "Leave empty to follow group ratio": "留空則跟隨分組倍率",
+    "Optional channel-level multiplier (0–10000). Set to 0 for a free channel, or leave empty to follow the group ratio. Takes effect only when Channel Billing Ratio is enabled in Billing Settings.": "可選的渠道級倍率（0–10000）。填 0 表示顯式免費渠道，留空則跟隨分組倍率。僅在計費設定中開啟「啟用渠道倍率」後生效。",
+    "Billing ratio must be a number between 0 and 10000": "渠道倍率必須為 0 到 10000 之間的數字",
+    "Enable Channel Billing Ratio": "啟用渠道倍率",
+    "When enabled, requests routed to a channel with a configured billing ratio use that ratio instead of the group ratio (channels without one fall back to the group ratio). /api/pricing remains a group-level reference, and in-flight async tasks or existing WebSocket connections keep their initial ratio until completed or reconnected.": "開啟後，命中已配置倍率的渠道時將優先按該渠道倍率計費，未配置倍率的渠道自動回退至分組倍率。/api/pricing 仍作為分組級參考展示；在途非同步任務與已建立的 WebSocket 連線將保持原有倍率直至完成或重新連線。",
+    "Channel Ratio": "渠道倍率",
+    "Original Group Ratio": "原分組倍率"
   }
 }

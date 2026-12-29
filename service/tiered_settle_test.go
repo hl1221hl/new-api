@@ -6,12 +6,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -1175,4 +1179,313 @@ func TestSamePriceCacheReadsRemainInInput(t *testing.T) {
 			assert.Equal(t, separateParams.Len, params.Len, "tier conditions keep the full context length")
 		})
 	}
+}
+
+func setChannelBillingRatioEnabledForTest(t *testing.T, enabled bool) {
+	t.Helper()
+	common.OptionMapRWMutex.Lock()
+	orig := operation_setting.GetQuotaSetting().ChannelBillingRatioEnabled
+	operation_setting.GetQuotaSetting().ChannelBillingRatioEnabled = enabled
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		operation_setting.GetQuotaSetting().ChannelBillingRatioEnabled = orig
+		common.OptionMapRWMutex.Unlock()
+	})
+}
+
+func TestPrepareBillingForSelectedChannelRetryScenarios(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	setChannelBillingRatioEnabledForTest(t, true)
+
+	makeCtx := func() *gin.Context {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		return ctx
+	}
+
+	t.Run("0 to paid establishes BillingSession across tiered, UsePrice, and legacy", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			userID    int
+			seedQuota int
+			buildInfo func(userID int) *relaycommon.RelayInfo
+			wantQuota int
+			wantErr   bool
+		}{
+			{
+				name: "tiered 0->paid succeeds", userID: 710, seedQuota: 200_000, wantQuota: 100_000,
+				buildInfo: func(userID int) *relaycommon.RelayInfo {
+					return &relaycommon.RelayInfo{
+						UserId: userID, IsPlayground: true, ForcePreConsume: true, OriginModelName: "m-tiered",
+						UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+						TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+							BillingMode: "tiered_expr", ExprString: `tier("base", p)`, ExprHash: billingexpr.ExprHashString(`tier("base", p)`),
+							GroupRatio: 0, EstimatedQuotaBeforeGroup: 500_000, QuotaPerUnit: testQuotaPerUnit,
+						},
+						PriceData: types.PriceData{FreeModel: true, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.2}},
+					}
+				},
+			},
+			{
+				name: "UsePrice 0->paid succeeds", userID: 711, seedQuota: 200_000, wantQuota: 10_000,
+				buildInfo: func(userID int) *relaycommon.RelayInfo {
+					return &relaycommon.RelayInfo{
+						UserId: userID, IsPlayground: true, ForcePreConsume: true, OriginModelName: "m-fixed",
+						UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+						PriceData:   types.PriceData{FreeModel: true, UsePrice: true, ModelPrice: 0.01, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 2.0}},
+					}
+				},
+			},
+			{
+				name: "legacy 0->paid succeeds", userID: 712, seedQuota: 200_000, wantQuota: 4_000,
+				buildInfo: func(userID int) *relaycommon.RelayInfo {
+					info := &relaycommon.RelayInfo{
+						UserId: userID, IsPlayground: true, ForcePreConsume: true, OriginModelName: "m-legacy",
+						UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+						PriceData:   types.PriceData{FreeModel: true, ModelRatio: 2.0, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 2.0}},
+					}
+					info.SetEstimatePromptTokens(1_000)
+					return info
+				},
+			},
+			{
+				name: "legacy 0->paid insufficient quota returns 403", userID: 713, seedQuota: 1_000, wantErr: true,
+				buildInfo: func(userID int) *relaycommon.RelayInfo {
+					info := &relaycommon.RelayInfo{
+						UserId: userID, IsPlayground: true, ForcePreConsume: true, OriginModelName: "m-legacy",
+						UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+						PriceData:   types.PriceData{FreeModel: true, ModelRatio: 2.0, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 2.0}},
+					}
+					info.SetEstimatePromptTokens(1_000)
+					return info
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				truncate(t)
+				seedUser(t, tc.userID, tc.seedQuota)
+				info := tc.buildInfo(tc.userID)
+				apiErr := PrepareTieredBillingForSelectedGroup(makeCtx(), info)
+				if tc.wantErr {
+					require.NotNil(t, apiErr)
+					assert.Equal(t, http.StatusForbidden, apiErr.StatusCode)
+					assert.Equal(t, relaytypes.ErrorCodeInsufficientUserQuota, apiErr.GetErrorCode())
+					assert.Equal(t, tc.seedQuota, getUserQuota(t, tc.userID))
+					return
+				}
+				require.Nil(t, apiErr)
+				require.NotNil(t, info.Billing)
+				assert.False(t, info.PriceData.FreeModel)
+				assert.Equal(t, tc.wantQuota, info.PriceData.QuotaToPreConsume)
+				assert.Equal(t, tc.wantQuota, info.FinalPreConsumedQuota)
+				assert.Equal(t, tc.seedQuota-tc.wantQuota, getUserQuota(t, tc.userID))
+			})
+		}
+	})
+
+	t.Run("low to high with trusted session enforces balance and returns 403 when insufficient", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			userID    int
+			seedQuota int
+			trusted   bool
+			initial   int
+			buildInfo func(userID int) *relaycommon.RelayInfo
+			wantQuota int
+			wantErr   bool
+		}{
+			{
+				name: "tiered trusted low->high deducts full new estimate", userID: 720, seedQuota: 200_000, trusted: true, initial: 0, wantQuota: 100_000,
+				buildInfo: func(userID int) *relaycommon.RelayInfo {
+					return &relaycommon.RelayInfo{
+						UserId: userID, IsPlayground: true,
+						TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+							BillingMode: "tiered_expr", ExprString: `tier("base", p)`, ExprHash: billingexpr.ExprHashString(`tier("base", p)`),
+							GroupRatio: 0.1, EstimatedQuotaBeforeGroup: 500_000, EstimatedQuotaAfterGroup: 50_000, QuotaPerUnit: testQuotaPerUnit,
+						},
+						PriceData: types.PriceData{QuotaToPreConsume: 50_000, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.2}},
+					}
+				},
+			},
+			{
+				name: "tiered trusted low->high insufficient returns 403", userID: 721, seedQuota: 80_000, trusted: true, initial: 0, wantErr: true,
+				buildInfo: func(userID int) *relaycommon.RelayInfo {
+					return &relaycommon.RelayInfo{
+						UserId: userID, IsPlayground: true,
+						TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+							BillingMode: "tiered_expr", ExprString: `tier("base", p)`, ExprHash: billingexpr.ExprHashString(`tier("base", p)`),
+							GroupRatio: 0.1, EstimatedQuotaBeforeGroup: 500_000, EstimatedQuotaAfterGroup: 50_000, QuotaPerUnit: testQuotaPerUnit,
+						},
+						PriceData: types.PriceData{QuotaToPreConsume: 50_000, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.2}},
+					}
+				},
+			},
+			{
+				name: "UsePrice trusted low->high insufficient returns 403", userID: 722, seedQuota: 5_000, trusted: true, initial: 0, wantErr: true,
+				buildInfo: func(userID int) *relaycommon.RelayInfo {
+					return &relaycommon.RelayInfo{
+						UserId: userID, IsPlayground: true,
+						PriceData: types.PriceData{UsePrice: true, ModelPrice: 0.01, QuotaToPreConsume: 2_500, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 2.0}},
+					}
+				},
+			},
+			{
+				name: "legacy trusted low->high reserves and updates QuotaToPreConsume", userID: 723, seedQuota: 50_000, trusted: true, initial: 0, wantQuota: 10_000,
+				buildInfo: func(userID int) *relaycommon.RelayInfo {
+					info := &relaycommon.RelayInfo{
+						UserId: userID, IsPlayground: true,
+						PriceData: types.PriceData{ModelRatio: 2.0, QuotaToPreConsume: 2_000, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 5.0}},
+					}
+					info.SetEstimatePromptTokens(1_000)
+					return info
+				},
+			},
+			{
+				name: "legacy non-trusted low->high insufficient returns 403", userID: 724, seedQuota: 5_000, trusted: false, initial: 2_000, wantErr: true,
+				buildInfo: func(userID int) *relaycommon.RelayInfo {
+					info := &relaycommon.RelayInfo{
+						UserId: userID, IsPlayground: true, FinalPreConsumedQuota: 2_000,
+						PriceData: types.PriceData{ModelRatio: 2.0, QuotaToPreConsume: 2_000, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 5.0}},
+					}
+					info.SetEstimatePromptTokens(1_000)
+					return info
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				truncate(t)
+				seedUser(t, tc.userID, tc.seedQuota)
+				info := tc.buildInfo(tc.userID)
+				session := &BillingSession{
+					relayInfo:        info,
+					funding:          &WalletFunding{userId: tc.userID, consumed: tc.initial},
+					preConsumedQuota: tc.initial,
+					trusted:          tc.trusted,
+				}
+				info.Billing = session
+
+				apiErr := PrepareTieredBillingForSelectedGroup(makeCtx(), info)
+				if tc.wantErr {
+					require.NotNil(t, apiErr)
+					assert.Equal(t, http.StatusForbidden, apiErr.StatusCode)
+					assert.Equal(t, relaytypes.ErrorCodeInsufficientUserQuota, apiErr.GetErrorCode())
+					assert.Equal(t, tc.seedQuota, getUserQuota(t, tc.userID))
+					return
+				}
+				require.Nil(t, apiErr)
+				assert.False(t, session.trusted)
+				assert.Equal(t, tc.wantQuota, info.PriceData.QuotaToPreConsume)
+				assert.Equal(t, tc.wantQuota, info.FinalPreConsumedQuota)
+				assert.Equal(t, tc.seedQuota-(tc.wantQuota-tc.initial), getUserQuota(t, tc.userID))
+			})
+		}
+	})
+
+	t.Run("high to low, paid to free, and unchanged attempt 0", func(t *testing.T) {
+		// Unchanged Attempt 0 preserves s.trusted without spurious deduction.
+		infoUnchanged := &relaycommon.RelayInfo{
+			UserId: 730, IsPlayground: true,
+			PriceData: types.PriceData{ModelRatio: 2.0, QuotaToPreConsume: 2_000, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1.0}},
+		}
+		infoUnchanged.SetEstimatePromptTokens(1_000)
+		trustedSession := &BillingSession{relayInfo: infoUnchanged, trusted: true}
+		infoUnchanged.Billing = trustedSession
+		require.Nil(t, PrepareTieredBillingForSelectedGroup(makeCtx(), infoUnchanged))
+		assert.True(t, trustedSession.trusted)
+		assert.Zero(t, trustedSession.GetPreConsumedQuota())
+
+		// High -> low updates QuotaToPreConsume without extra reserve.
+		billing := &recordingBillingSettler{preConsumedQuota: 10_000}
+		infoHighToLow := &relaycommon.RelayInfo{
+			Billing: billing, FinalPreConsumedQuota: 10_000,
+			PriceData: types.PriceData{UsePrice: true, ModelPrice: 0.01, QuotaToPreConsume: 10_000, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.5}},
+		}
+		require.Nil(t, PrepareTieredBillingForSelectedGroup(makeCtx(), infoHighToLow))
+		assert.Empty(t, billing.reserveTargets)
+		assert.Equal(t, 2_500, infoHighToLow.PriceData.QuotaToPreConsume)
+
+		// Paid -> free keeps FreeModel=false so session refunds on settle.
+		infoHighToLow.PriceData.GroupRatioInfo.GroupRatio = 0
+		require.Nil(t, PrepareTieredBillingForSelectedGroup(makeCtx(), infoHighToLow))
+		assert.False(t, infoHighToLow.PriceData.FreeModel)
+		assert.Zero(t, infoHighToLow.PriceData.QuotaToPreConsume)
+	})
+}
+
+func TestChannelBillingRatioLogAdminInfo(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	truncate(t)
+	const userID, channelID = 740, 740
+	seedUser(t, userID, 100_000)
+	seedChannel(t, channelID)
+
+	channelRatio := 0.5
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	relayInfo := &relaycommon.RelayInfo{
+		UserId:          userID,
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelId: channelID},
+		OriginModelName: "gpt-test",
+		UsingGroup:      "default",
+		StartTime:       time.Now(),
+		PriceData: types.PriceData{
+			ModelRatio: 1.0,
+			GroupRatioInfo: types.GroupRatioInfo{
+				GroupRatio:          channelRatio,
+				GroupSpecialRatio:   -1,
+				HasSpecialRatio:     false,
+				RatioSource:         types.RatioSourceChannel,
+				OriginalGroupRatio:  1.5,
+				ChannelBillingRatio: &channelRatio,
+			},
+		},
+	}
+
+	checkAdmin := func(t *testing.T, other *model.LogOther) {
+		t.Helper()
+		snap := other.Snapshot()
+		assert.Equal(t, 0.5, snap["group_ratio"])
+		assert.NotContains(t, snap, "ratio_source")
+		assert.NotContains(t, snap, "channel_billing_ratio")
+		assert.NotContains(t, snap, "original_group_ratio")
+		adminInfo, ok := snap["admin_info"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, types.RatioSourceChannel, adminInfo["ratio_source"])
+		assert.Equal(t, 0.5, adminInfo["channel_billing_ratio"])
+		assert.Equal(t, 1.5, adminInfo["original_group_ratio"])
+	}
+
+	checkAdmin(t, GenerateTextOtherInfo(ctx, relayInfo, 1.0, 0.5, 1.0, 0, 0, 0, -1))
+	checkAdmin(t, GenerateClaudeOtherInfo(ctx, relayInfo, 1.0, 0.5, 1.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1))
+	checkAdmin(t, GenerateAudioOtherInfo(ctx, relayInfo, &dto.Usage{}, 1.0, 0.5, 1.0, 1.0, 1.0, 0, -1))
+	checkAdmin(t, GenerateWssOtherInfo(ctx, relayInfo, &dto.RealtimeUsage{}, 1.0, 0.5, 1.0, 1.0, 1.0, 0, -1))
+	checkAdmin(t, GenerateMjOtherInfo(relayInfo, relayInfo.PriceData))
+
+	// Legacy (RatioSource empty) must not add ratio_source to admin_info.
+	legacyInfo := &relaycommon.RelayInfo{StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{}, PriceData: types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1.5, GroupSpecialRatio: -1}}}
+	legacySnap := GenerateTextOtherInfo(ctx, legacyInfo, 1.0, 1.5, 1.0, 0, 0, 0, -1).Snapshot()
+	if adminInfo, ok := legacySnap["admin_info"].(map[string]any); ok {
+		assert.NotContains(t, adminInfo, "ratio_source")
+		assert.NotContains(t, adminInfo, "channel_billing_ratio")
+		assert.NotContains(t, adminInfo, "original_group_ratio")
+	}
+
+	// Violation fee log must also record admin_info ratio provenance.
+	origGrok := *model_setting.GetGrokSettings()
+	t.Cleanup(func() { *model_setting.GetGrokSettings() = origGrok })
+	model_setting.GetGrokSettings().ViolationDeductionEnabled = true
+	model_setting.GetGrokSettings().ViolationDeductionAmount = 0.02
+	charged := ChargeViolationFeeIfNeeded(ctx, relayInfo, relaytypes.NewError(assert.AnError, relaytypes.ErrorCodeViolationFeeGrokCSAM))
+	require.True(t, charged)
+	logRow := getLastLog(t)
+	require.NotNil(t, logRow)
+	var parsed map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(logRow.Other, &parsed))
+	assert.Equal(t, 0.5, parsed["group_ratio"])
+	adminInfo, ok := parsed["admin_info"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, types.RatioSourceChannel, adminInfo["ratio_source"])
+	assert.Equal(t, 0.5, adminInfo["channel_billing_ratio"])
+	assert.Equal(t, 1.5, adminInfo["original_group_ratio"])
 }

@@ -242,6 +242,7 @@ import { ModelRedirectPanel } from '../model-redirect-panel'
 import { PluginChannelRoutes } from '../plugin-channel-routes'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { UpstreamModelSelection } from '../upstream-model-selection'
+import { ChannelBillingRatioField } from './channel-billing-ratio-field'
 import {
   ChannelConfiguration,
   ChannelConfigurationStatusIndicator,
@@ -358,6 +359,7 @@ const SENSITIVE_FORM_FIELDS = [
   'ollama_openai_chat',
   'disable_task_polling_sleep',
   'trust_zero_usage',
+  'billing_ratio',
   'upstream_model_update_check_enabled',
   'upstream_model_update_auto_sync_enabled',
   'upstream_model_update_ignored_models',
@@ -5121,6 +5123,11 @@ export function ChannelMutateDrawer({
                 disabled={sensitiveLocked}
                 className='space-y-4 disabled:opacity-60'
               >
+                <ChannelBillingRatioField
+                  control={form.control}
+                  disabled={!canEditSensitive || isSubmitting}
+                  sensitiveLocked={sensitiveLocked}
+                />
                 {taskPollingFields}
                 {proxyFields}
                 {httpProtocolFields}

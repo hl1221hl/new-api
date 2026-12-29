@@ -7850,6 +7850,18 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Billing Ratio": "Коэффициент биллинга",
+    "Follow Group": "По группе",
+    "Follows group ratio": "Используется коэффициент группы",
+    "Free (0x)": "Бесплатно (0x)",
+    "Channel Billing Ratio": "Коэффициент биллинга канала",
+    "Leave empty to follow group ratio": "Оставьте пустым для использования коэффициента группы",
+    "Optional channel-level multiplier (0–10000). Set to 0 for a free channel, or leave empty to follow the group ratio. Takes effect only when Channel Billing Ratio is enabled in Billing Settings.": "Необязательный коэффициент на уровне канала (0–10000). Укажите 0 для бесплатного канала или оставьте пустым, чтобы использовать коэффициент группы. Действует только при включённом коэффициенте биллинга каналов в настройках биллинга.",
+    "Billing ratio must be a number between 0 and 10000": "Коэффициент биллинга должен быть числом от 0 до 10000",
+    "Enable Channel Billing Ratio": "Включить коэффициент биллинга каналов",
+    "When enabled, requests routed to a channel with a configured billing ratio use that ratio instead of the group ratio (channels without one fall back to the group ratio). /api/pricing remains a group-level reference, and in-flight async tasks or existing WebSocket connections keep their initial ratio until completed or reconnected.": "Если включено, запросы к каналу с заданным коэффициентом биллинга используют его вместо коэффициента группы (каналы без него используют коэффициент группы). /api/pricing остаётся справочным для уровня групп, а текущие асинхронные задачи и активные WebSocket-соединения сохраняют исходный коэффициент до завершения или переподключения.",
+    "Channel Ratio": "Коэффициент канала",
+    "Original Group Ratio": "Исходный коэффициент группы"
   }
 }

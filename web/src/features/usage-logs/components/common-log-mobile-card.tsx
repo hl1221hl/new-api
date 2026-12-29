@@ -29,9 +29,14 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import dayjs from '@/lib/dayjs'
-import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
+import {
+  formatLogQuota,
+  formatRatioCompact,
+  formatTimestampToDate,
+} from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
+import { resolveInlineLogBillingRatio } from '../lib/billing-ratio'
 import { formatModelName, logTokenName, parseLogOther } from '../lib/format'
 import {
   getLogTypeConfig,
@@ -72,10 +77,9 @@ export function CommonLogMobileCard<TData>(props: {
   const model = formatModelName(log)
   const config = getLogTypeConfig(log.type, other)
   const group = log.group || other?.group || ''
-  const groupRatio =
-    other?.user_group_ratio != null && other.user_group_ratio !== -1
-      ? other.user_group_ratio
-      : other?.group_ratio
+  const inlineRatio = resolveInlineLogBillingRatio(other, {
+    hideUnitUserGroup: true,
+  })
   const fields: Record<FieldName, LogField> = {
     model: {
       label: t('Model'),
@@ -278,14 +282,17 @@ export function CommonLogMobileCard<TData>(props: {
               </div>
             )
           })}
-          {groupRatio != null &&
-            groupRatio !== 1 &&
-            Number.isFinite(groupRatio) &&
-            props.cells.has('token_name') && (
-              <div className='text-muted-foreground col-span-2 [overflow-wrap:anywhere]'>
-                {t('Group Ratio')}: {groupRatio}×
+          {inlineRatio != null &&
+            props.cells.has('token_name') &&
+            (inlineRatio.source === 'channel' ? (
+              <div className='text-info col-span-2 [overflow-wrap:anywhere] tabular-nums'>
+                {t('Channel Ratio')}: {formatRatioCompact(inlineRatio.ratio)}x
               </div>
-            )}
+            ) : (
+              <div className='text-muted-foreground col-span-2 [overflow-wrap:anywhere]'>
+                {t('Group Ratio')}: {inlineRatio.ratio}×
+              </div>
+            ))}
         </div>
       )}
       {showTokens && (

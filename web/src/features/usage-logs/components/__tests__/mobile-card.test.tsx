@@ -354,3 +354,40 @@ it('labels a no-output upstream failure apart from other errors', () => {
   expect(screen.getAllByText('Error')).toHaveLength(1)
   expect(screen.getAllByText('No-output failure')).toHaveLength(1)
 })
+
+it.each([
+  { ratio: 0.2, expected: 'Channel Ratio: 0.2x' },
+  { ratio: 1, expected: 'Channel Ratio: 1x' },
+  { ratio: 0, expected: 'Channel Ratio: 0x' },
+])(
+  'displays channel billing ratio $ratio on the mobile card even when ratio is 1',
+  ({ ratio, expected }) => {
+    renderLogs({
+      logs: [
+        {
+          ...log,
+          other: JSON.stringify({
+            group_ratio: ratio,
+            admin_info: {
+              ratio_source: 'channel',
+              channel_billing_ratio: ratio,
+              original_group_ratio: 2,
+            },
+          }),
+        },
+      ],
+    })
+    expect(screen.getByText(expected)).toBeVisible()
+  }
+)
+
+it('preserves legacy group ratio visibility on the mobile card', () => {
+  renderLogs({
+    logs: [
+      { ...log, id: 21, other: JSON.stringify({ group_ratio: 1 }) },
+      { ...log, id: 22, other: JSON.stringify({ group_ratio: 1.5 }) },
+    ],
+  })
+  expect(screen.queryByText(/Channel Ratio/)).not.toBeInTheDocument()
+  expect(screen.getByText('Group Ratio: 1.5×')).toBeVisible()
+})

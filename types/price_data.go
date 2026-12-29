@@ -15,10 +15,19 @@ const (
 	OpenAICacheCreation12hMultiplier = 2
 )
 
+const (
+	RatioSourceGroup     = "group"
+	RatioSourceUserGroup = "user_group"
+	RatioSourceChannel   = "channel"
+)
+
 type GroupRatioInfo struct {
-	GroupRatio        float64
-	GroupSpecialRatio float64
-	HasSpecialRatio   bool
+	GroupRatio          float64
+	GroupSpecialRatio   float64
+	HasSpecialRatio     bool
+	RatioSource         string
+	OriginalGroupRatio  float64
+	ChannelBillingRatio *float64
 }
 
 type PriceData struct {

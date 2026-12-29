@@ -34,6 +34,8 @@ const i18nKeys = {
   'Dynamic Pricing': 'Dynamic Pricing',
   'Matched Tier': 'Matched Tier',
   'Group Ratio': 'Group Ratio',
+  'Channel Ratio': 'Channel Ratio',
+  'Original Group Ratio': 'Original Group Ratio',
   'Total Cost': 'Total Cost',
   'Usage parameters': 'Usage parameters',
 }
@@ -194,6 +196,26 @@ test('shows matching GPT cache duration labels in billing details and the tier t
     billable.getByText('Cache Write (30m)').nextElementSibling
   ).toHaveTextContent('2,133')
   expect(billable.queryByText('Cache Write')).not.toBeInTheDocument()
+  queryClient.clear()
+})
+
+test('shows channel ratio and original group ratio in details dialog when channel billing ratio applies', () => {
+  const queryClient = renderDetails({
+    model_ratio: 1,
+    completion_ratio: 2,
+    group_ratio: 0.2,
+    admin_info: {
+      ratio_source: 'channel',
+      channel_billing_ratio: 0.2,
+      original_group_ratio: 1.5,
+    },
+  })
+  expect(screen.getByText('0.2x').previousElementSibling).toHaveTextContent(
+    'Channel Ratio'
+  )
+  expect(screen.getByText('1.5x').previousElementSibling).toHaveTextContent(
+    'Original Group Ratio'
+  )
   queryClient.clear()
 })
 

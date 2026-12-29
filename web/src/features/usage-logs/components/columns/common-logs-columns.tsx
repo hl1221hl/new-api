@@ -49,12 +49,21 @@ import { taskUsageUnitLabel } from '@/features/pricing/lib/task-price-display'
 import type { BillingUsageSchema } from '@/features/pricing/types'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
+import {
+  formatLogQuota,
+  formatRatioCompact,
+  formatTimestampToDate,
+} from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
+import {
+  getLogBillingRatioLabelKey,
+  resolveInlineLogBillingRatio,
+  resolveLogBillingRatio,
+} from '../../lib/billing-ratio'
 import {
   formatModelName,
   decodeBillingExprB64,
@@ -84,31 +93,6 @@ interface DetailSegment {
   text: string
   muted?: boolean
   danger?: boolean
-}
-
-function formatRatioCompact(ratio: number | undefined): string {
-  if (ratio == null || !Number.isFinite(ratio)) return '-'
-  return ratio % 1 === 0
-    ? String(ratio)
-    : ratio.toFixed(4).replace(/\.?0+$/, '')
-}
-
-function getGroupRatio(other: LogOtherData | null): number | null {
-  const userGroupRatio = other?.user_group_ratio
-  if (
-    userGroupRatio != null &&
-    userGroupRatio !== -1 &&
-    Number.isFinite(userGroupRatio)
-  ) {
-    return userGroupRatio
-  }
-
-  const groupRatio = other?.group_ratio
-  if (groupRatio != null && groupRatio !== 1 && Number.isFinite(groupRatio)) {
-    return groupRatio
-  }
-
-  return null
 }
 
 function buildDetailSegments(
@@ -320,20 +304,10 @@ function buildTypeDetailSegments(
         }
       }
     } else {
-      const userGroupRatio = other.user_group_ratio
-      const groupRatio = other.group_ratio
-      const isUserGroup =
-        userGroupRatio != null &&
-        Number.isFinite(userGroupRatio) &&
-        userGroupRatio !== -1
-      const effectiveRatio = isUserGroup ? userGroupRatio : groupRatio
-      const ratioLabel = isUserGroup
-        ? t('User Exclusive Ratio')
-        : t('Group Ratio')
-
-      if (effectiveRatio != null && Number.isFinite(effectiveRatio)) {
+      const resolvedRatio = resolveLogBillingRatio(other)
+      if (resolvedRatio) {
         segments.push({
-          text: `${ratioLabel} ${formatRatioCompact(effectiveRatio)}x`,
+          text: `${t(getLogBillingRatioLabelKey(resolvedRatio.source))} ${formatRatioCompact(resolvedRatio.ratio)}x`,
         })
       }
     }
@@ -630,7 +604,7 @@ export function useCommonLogsColumns(
         const displayName = sensitiveVisible ? tokenName : '••••'
         let group = log.group
         if (!group) group = other?.group || ''
-        const groupRatio = getGroupRatio(other)
+        const inlineRatio = resolveInlineLogBillingRatio(other)
 
         return (
           <div className='flex max-w-[200px] flex-col gap-0.5'>
@@ -653,7 +627,7 @@ export function useCommonLogsColumns(
                 )}
               </Tooltip>
             </TooltipProvider>
-            {(group || groupRatio != null) && (
+            {(group || inlineRatio != null) && (
               <span className='block max-w-full truncate text-xs leading-none'>
                 {group ? (
                   <GroupBadge
@@ -664,12 +638,18 @@ export function useCommonLogsColumns(
                     className='inline align-baseline text-xs leading-none [&>span]:leading-none'
                   />
                 ) : null}
-                {group && groupRatio != null ? ' ' : null}
-                {groupRatio != null ? (
-                  <span className='text-muted-foreground/60 relative top-px align-baseline tabular-nums'>
-                    {formatRatioCompact(groupRatio)}x
+                {group && inlineRatio != null ? ' ' : null}
+                {inlineRatio != null && inlineRatio.source === 'channel' && (
+                  <span className='text-info relative top-px align-baseline tabular-nums'>
+                    {t('Channel Ratio')} {formatRatioCompact(inlineRatio.ratio)}
+                    x
                   </span>
-                ) : null}
+                )}
+                {inlineRatio != null && inlineRatio.source !== 'channel' && (
+                  <span className='text-muted-foreground/60 relative top-px align-baseline tabular-nums'>
+                    {formatRatioCompact(inlineRatio.ratio)}x
+                  </span>
+                )}
               </span>
             )}
           </div>

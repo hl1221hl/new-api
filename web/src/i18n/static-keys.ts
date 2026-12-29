@@ -937,4 +937,7 @@ export const STATIC_I18N_KEYS = [
   'Channel priorities changed. Refresh and try again.',
   'Invalid channel priority move',
   'Channel priority is outside the sortable range',
+  // Channel billing ratio validation and log labels.
+  'Billing ratio must be a number between 0 and 10000',
+  'Channel Ratio',
 ] as const

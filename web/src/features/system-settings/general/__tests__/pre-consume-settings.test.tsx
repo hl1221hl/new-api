@@ -47,6 +47,7 @@ function Fixture() {
             TopUpLink: '',
             quota_setting: {
               enable_free_model_pre_consume: true,
+              channel_billing_ratio_enabled: false,
               trust_quota_usd: 10,
               pre_consume_multiplier: 1,
             },
@@ -116,6 +117,25 @@ test.each(['0', '-0.5', ''])(
     expect(api.put).not.toHaveBeenCalled()
   }
 )
+
+test('toggling channel billing ratio saves quota_setting.channel_billing_ratio_enabled', async () => {
+  const user = userEvent.setup()
+  await renderSettings()
+  const toggle = screen.getByRole('switch', {
+    name: 'Enable Channel Billing Ratio',
+  })
+  expect(toggle).not.toBeChecked()
+  expect(screen.getByText(/\/api\/pricing/)).toBeVisible()
+  await user.click(toggle)
+  expect(toggle).toBeChecked()
+  await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() =>
+    expect(api.put).toHaveBeenCalledWith('/api/option/', {
+      key: 'quota_setting.channel_billing_ratio_enabled',
+      value: true,
+    })
+  )
+})
 
 test('zero threshold disables bypass and saves as zero', async () => {
   await renderSettings()

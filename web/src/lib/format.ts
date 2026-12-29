@@ -39,6 +39,19 @@ export function formatNumber(
   )
 }
 
+/**
+ * Format a billing multiplier compactly without losing decimal precision
+ * (e.g. 0 -> "0", 1 -> "1", 0.35 -> "0.35", 0.0001 -> "0.0001").
+ */
+export function formatRatioCompact(ratio: number | null | undefined): string {
+  if (ratio == null || !Number.isFinite(ratio)) return '-'
+  if (ratio === 0) return '0'
+  if (ratio % 1 === 0) return String(ratio)
+  const fixed4 = ratio.toFixed(4).replace(/\.?0+$/, '')
+  if (fixed4 !== '0') return fixed4
+  return ratio.toFixed(6).replace(/\.?0+$/, '')
+}
+
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB']
 
 /** A byte count in decimal units, for example 1.2 MB. */

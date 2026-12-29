@@ -7850,6 +7850,18 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Billing Ratio": "Ratio de facturation",
+    "Follow Group": "Suivre le groupe",
+    "Follows group ratio": "Suit le ratio du groupe",
+    "Free (0x)": "Gratuit (0x)",
+    "Channel Billing Ratio": "Ratio de facturation du canal",
+    "Leave empty to follow group ratio": "Laisser vide pour suivre le ratio du groupe",
+    "Optional channel-level multiplier (0–10000). Set to 0 for a free channel, or leave empty to follow the group ratio. Takes effect only when Channel Billing Ratio is enabled in Billing Settings.": "Multiplicateur optionnel au niveau du canal (0–10000). Définissez 0 pour un canal gratuit, ou laissez vide pour suivre le ratio du groupe. Ne prend effet que lorsque le ratio de facturation par canal est activé dans les paramètres de facturation.",
+    "Billing ratio must be a number between 0 and 10000": "Le ratio de facturation doit être un nombre compris entre 0 et 10000",
+    "Enable Channel Billing Ratio": "Activer le ratio de facturation par canal",
+    "When enabled, requests routed to a channel with a configured billing ratio use that ratio instead of the group ratio (channels without one fall back to the group ratio). /api/pricing remains a group-level reference, and in-flight async tasks or existing WebSocket connections keep their initial ratio until completed or reconnected.": "Une fois activé, les requêtes acheminées vers un canal disposant d'un ratio configuré utilisent ce ratio à la place du ratio de groupe (les canaux sans ratio reviennent au ratio de groupe). /api/pricing reste une référence au niveau du groupe, et les tâches asynchrones en cours ou connexions WebSocket existantes conservent leur ratio initial jusqu'à leur fin ou reconnexion.",
+    "Channel Ratio": "Ratio du canal",
+    "Original Group Ratio": "Ratio de groupe d'origine"
   }
 }

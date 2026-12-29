@@ -34,6 +34,15 @@ export {
 // Response model diagnostics
 export { isResponseModelMismatch } from './response-model'
 
+// Billing ratio resolution
+export {
+  resolveLogBillingRatio,
+  resolveInlineLogBillingRatio,
+  getLogBillingRatioLabelKey,
+  type LogBillingRatioSource,
+  type ResolvedLogBillingRatio,
+} from './billing-ratio'
+
 // Filter utilities
 export { buildSearchParams, getLogCategoryLabel } from './filter'
 

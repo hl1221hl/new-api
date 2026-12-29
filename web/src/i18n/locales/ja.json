@@ -7850,6 +7850,18 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Billing Ratio": "課金倍率",
+    "Follow Group": "グループに従う",
+    "Follows group ratio": "グループ倍率に従います",
+    "Free (0x)": "無料 (0x)",
+    "Channel Billing Ratio": "チャネル課金倍率",
+    "Leave empty to follow group ratio": "空欄の場合はグループ倍率に従います",
+    "Optional channel-level multiplier (0–10000). Set to 0 for a free channel, or leave empty to follow the group ratio. Takes effect only when Channel Billing Ratio is enabled in Billing Settings.": "任意のチャネル単位倍率（0〜10000）。0 を設定すると無料チャネルになり、空欄の場合はグループ倍率に従います。課金設定で「チャネル課金倍率を有効にする」が有効な場合のみ適用されます。",
+    "Billing ratio must be a number between 0 and 10000": "課金倍率は 0 から 10000 の間の数値である必要があります",
+    "Enable Channel Billing Ratio": "チャネル課金倍率を有効にする",
+    "When enabled, requests routed to a channel with a configured billing ratio use that ratio instead of the group ratio (channels without one fall back to the group ratio). /api/pricing remains a group-level reference, and in-flight async tasks or existing WebSocket connections keep their initial ratio until completed or reconnected.": "有効にすると、倍率が設定されたチャネルへのリクエストはグループ倍率の代わりにそのチャネル倍率で課金されます（未設定のチャネルはグループ倍率にフォールバックします）。/api/pricing はグループ単位の参考表示のままであり、進行中の非同期タスクや既存の WebSocket 接続は完了または再接続まで初期の倍率を維持します。",
+    "Channel Ratio": "チャネル倍率",
+    "Original Group Ratio": "元のグループ倍率"
   }
 }

@@ -20,6 +20,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -2173,4 +2174,73 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 	assert.Equal(t, []any{
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
+}
+
+func TestPreWssConsumeQuotaUsesChannelBillingRatio(t *testing.T) {
+	saved := config.GlobalConfig.ExportAllConfigs()
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"group_ratio_setting.group_ratio": `{"default":2.0}`,
+	}))
+
+	for i, tc := range []struct {
+		name       string
+		groupRatio float64
+		wantStep   int
+		wantTotal  int
+	}{
+		{name: "channel ratio 0.5 matches PostWssConsumeQuota", groupRatio: 0.5, wantStep: 10, wantTotal: 20},
+		{name: "explicit zero channel ratio charges zero", groupRatio: 0, wantStep: 0, wantTotal: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTokenSettlementDB(t)
+			id := 985 + i
+			const initial = 100_000
+			seedUser(t, id, initial)
+			seedChannel(t, id)
+			seedToken(t, id, id, "realtime-ch-ratio", initial)
+			ctx := newBillingTestContext(t)
+			chRatio := tc.groupRatio
+			info := &relaycommon.RelayInfo{
+				UserId: id, TokenId: id, TokenKey: "realtime-ch-ratio", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
+				OriginModelName: "realtime-ch-ratio", UsingGroup: "default", UserGroup: "default", StartTime: time.Now(),
+				PriceData: hosttypes.PriceData{
+					ModelRatio: 1,
+					GroupRatioInfo: hosttypes.GroupRatioInfo{
+						GroupRatio:          tc.groupRatio,
+						GroupSpecialRatio:   -1,
+						RatioSource:         hosttypes.RatioSourceChannel,
+						OriginalGroupRatio:  2.0,
+						ChannelBillingRatio: &chRatio,
+					},
+				},
+			}
+			info.UserSetting.BillingPreference = "wallet_only"
+			info.UserSetting.QuotaWarningEnabled = common.GetPointer(false)
+			require.Nil(t, PreConsumeBilling(ctx, 0, info))
+
+			usage := &dto.RealtimeUsage{TotalTokens: 20, InputTokens: 20, InputTokenDetails: dto.InputTokenDetails{TextTokens: 20}}
+			for range 2 {
+				quota, err := PreWssConsumeQuota(ctx, info, usage)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantStep, quota)
+			}
+			total := &dto.RealtimeUsage{TotalTokens: 40, InputTokens: 40, InputTokenDetails: dto.InputTokenDetails{TextTokens: 40}}
+			PostWssConsumeQuota(ctx, info, info.OriginModelName, total, nil)
+			assert.Equal(t, initial-tc.wantTotal, getUserQuota(t, id))
+			assert.Equal(t, tc.wantTotal, getTokenUsedQuota(t, id))
+
+			logRow := getLastLog(t)
+			require.NotNil(t, logRow)
+			assert.Equal(t, tc.wantTotal, logRow.Quota)
+			var other map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(logRow.Other, &other))
+			assert.Equal(t, tc.groupRatio, other["group_ratio"])
+			adminInfo, ok := other["admin_info"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, hosttypes.RatioSourceChannel, adminInfo["ratio_source"])
+			assert.Equal(t, tc.groupRatio, adminInfo["channel_billing_ratio"])
+			assert.Equal(t, 2.0, adminInfo["original_group_ratio"])
+		})
+	}
 }

@@ -37,6 +37,7 @@ import {
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
+import { UsageLogsProvider } from '../usage-logs-provider'
 
 vi.mock('@lobehub/icons', () => ({}))
 vi.hoisted(() => {
@@ -78,17 +79,19 @@ function DetailPreview(props: {
   other: LogOtherData
   isAdmin: boolean
   type?: number
+  columnId?: string
 }) {
   const table = useReactTable({
     data: [makeLog(props.other, props.type)],
     columns: useCommonLogsColumns(props.isAdmin, false),
     getCoreRowModel: getCoreRowModel(),
   })
+  const targetColumnId = props.columnId ?? 'content'
   const cell = table
     .getRowModel()
     .rows[0].getAllCells()
-    .find((item) => item.column.id === 'content')
-  if (!cell) throw new Error('The log must have a content column')
+    .find((item) => item.column.id === targetColumnId)
+  if (!cell) throw new Error(`The log must have a ${targetColumnId} column`)
   return flexRender(cell.column.columnDef.cell, cell.getContext())
 }
 const plugin = {
@@ -245,6 +248,56 @@ test.each([
     expect(preview.textContent).toBe(expected)
   }
 )
+
+test.each([
+  { ratio: 0.2, expected: 'Channel Ratio 0.2x' },
+  { ratio: 1, expected: 'Channel Ratio 1x' },
+  { ratio: 0, expected: 'Channel Ratio 0x' },
+])(
+  'shows channel billing ratio $ratio in detail preview and inline token cell without hiding 1x',
+  ({ ratio, expected }) => {
+    const other: LogOtherData = {
+      model_price: 0,
+      group_ratio: ratio,
+      admin_info: {
+        ratio_source: 'channel',
+        channel_billing_ratio: ratio,
+        original_group_ratio: 1.5,
+      },
+    }
+    const preview = renderPreview(other)
+    expect(preview.textContent).toBe(expected)
+
+    const { container } = render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={client}>
+          <UsageLogsProvider>
+            <DetailPreview other={other} isAdmin columnId='token_name' />
+          </UsageLogsProvider>
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    expect(container.textContent).toContain(expected)
+  }
+)
+
+test('keeps legacy unit group_ratio hidden in the inline token cell', () => {
+  const { container } = render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <UsageLogsProvider>
+          <DetailPreview
+            other={{ group_ratio: 1 }}
+            isAdmin
+            columnId='token_name'
+          />
+        </UsageLogsProvider>
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  expect(container.textContent).not.toContain('Channel Ratio')
+  expect(container.textContent).not.toContain('1x')
+})
 
 test.each([
   { name: 'missing expression', expr: undefined },

@@ -1879,3 +1879,130 @@ func TestSettle_TokenRecalcFallsBackToCompletionTokens(t *testing.T) {
 		})
 	}
 }
+
+func TestRecalculateTaskQuotaByTokensChannelBillingRatio(t *testing.T) {
+	origModelRatio := ratio_setting.ModelRatio2JSONString()
+	origGroupRatio := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(origModelRatio))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(origGroupRatio))
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"task-ratio-model":1.0}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1.0}`))
+
+	floatPtr := func(v float64) *float64 { return &v }
+
+	tests := []struct {
+		name           string
+		preConsumed    int
+		billingContext *model.TaskBillingContext
+		wantQuota      int
+		wantAdminSrc   string
+		wantChRatio    *float64
+	}{
+		{
+			name:        "channel ratio snapshot overrides group ratio",
+			preConsumed: 100,
+			billingContext: &model.TaskBillingContext{
+				OriginModelName:     "task-ratio-model",
+				GroupRatio:          2.5,
+				RatioSource:         types.RatioSourceChannel,
+				EffectiveGroupRatio: floatPtr(2.5),
+				OriginalGroupRatio:  floatPtr(1.0),
+			},
+			wantQuota:    250,
+			wantAdminSrc: types.RatioSourceChannel,
+			wantChRatio:  floatPtr(2.5),
+		},
+		{
+			name:        "explicit zero channel ratio settles to zero instead of falling back",
+			preConsumed: 100,
+			billingContext: &model.TaskBillingContext{
+				OriginModelName:     "task-ratio-model",
+				GroupRatio:          0,
+				RatioSource:         types.RatioSourceChannel,
+				EffectiveGroupRatio: floatPtr(0),
+				OriginalGroupRatio:  floatPtr(1.0),
+			},
+			wantQuota:    0,
+			wantAdminSrc: types.RatioSourceChannel,
+			wantChRatio:  floatPtr(0),
+		},
+		{
+			name:        "legacy task without EffectiveGroupRatio falls back to group ratio",
+			preConsumed: 50,
+			billingContext: &model.TaskBillingContext{
+				OriginModelName: "task-ratio-model",
+				GroupRatio:      1.0,
+			},
+			wantQuota: 100,
+		},
+	}
+
+	for i, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			uid := 850 + i
+			seedUser(t, uid, 10_000)
+			seedToken(t, uid, uid, "sk-task-ratio", 10_000)
+			seedChannel(t, uid)
+
+			task := makeTask(uid, uid, tc.preConsumed, uid, BillingSourceWallet, 0)
+			task.Group = "default"
+			task.Properties.OriginModelName = "task-ratio-model"
+			task.PrivateData.BillingContext = tc.billingContext
+
+			require.True(t, RecalculateTaskQuotaByTokens(context.Background(), task, 100))
+			assert.Equal(t, tc.wantQuota, task.Quota)
+
+			logRow := getLastLog(t)
+			require.NotNil(t, logRow)
+			var other map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(logRow.Other, &other))
+			if tc.wantAdminSrc == "" {
+				if adminInfo, ok := other["admin_info"].(map[string]any); ok {
+					assert.NotContains(t, adminInfo, "ratio_source")
+				}
+				return
+			}
+			adminInfo, ok := other["admin_info"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, tc.wantAdminSrc, adminInfo["ratio_source"])
+			assert.Equal(t, 1.0, adminInfo["original_group_ratio"])
+			if tc.wantChRatio != nil {
+				assert.Equal(t, *tc.wantChRatio, adminInfo["channel_billing_ratio"])
+			}
+		})
+	}
+
+	// LogTaskConsumption must also write admin_info and omit user_group_ratio when channel ratio is active.
+	truncate(t)
+	seedUser(t, 860, 10_000)
+	seedChannel(t, 860)
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	info := &relaycommon.RelayInfo{
+		UserId: 860, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 860}, OriginModelName: "task-ratio-model", UsingGroup: "default",
+		TaskRelayInfo: &relaycommon.TaskRelayInfo{Action: "generate"},
+		PriceData: types.PriceData{
+			Quota: 250,
+			GroupRatioInfo: types.GroupRatioInfo{
+				GroupRatio: 2.5, GroupSpecialRatio: -1, HasSpecialRatio: false,
+				RatioSource: types.RatioSourceChannel, OriginalGroupRatio: 1.0, ChannelBillingRatio: floatPtr(2.5),
+			},
+		},
+	}
+	LogTaskConsumption(ctx, info, &model.Task{TaskID: "task-log-ratio"})
+	logRow := getLastLog(t)
+	require.NotNil(t, logRow)
+	var parsed map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(logRow.Other, &parsed))
+	assert.Equal(t, 2.5, parsed["group_ratio"])
+	assert.NotContains(t, parsed, "user_group_ratio")
+	adminInfo, ok := parsed["admin_info"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, types.RatioSourceChannel, adminInfo["ratio_source"])
+	assert.Equal(t, 2.5, adminInfo["channel_billing_ratio"])
+	assert.Equal(t, 1.0, adminInfo["original_group_ratio"])
+}

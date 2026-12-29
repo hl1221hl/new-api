@@ -96,6 +96,7 @@ import {
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelBalanceDetails } from './channel-balance-details'
+import { ChannelBillingRatioCell } from './channel-billing-ratio-cell'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { TaskPluginChannelBadge } from './channel-type-badge'
 import { useChannels } from './channels-provider'
@@ -1225,6 +1226,16 @@ export function useChannelsColumns(
         meta: { mobileHidden: true },
         cell: ({ row }) => <WeightCell channel={row.original} />,
         size: 90,
+        enableSorting: false,
+      },
+
+      // Billing Ratio column
+      {
+        id: 'billing_ratio',
+        header: t('Billing Ratio'),
+        meta: { mobileHidden: true },
+        cell: ({ row }) => <ChannelBillingRatioCell channel={row.original} />,
+        size: 110,
         enableSorting: false,
       },
 

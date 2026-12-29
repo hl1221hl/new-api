@@ -106,12 +106,13 @@ func channelForReader(stored *model.Channel, sensitive bool) channelResponse {
 
 func modelUpdateSettings(raw string) string {
 	var updates struct {
-		Check     bool     `json:"upstream_model_update_check_enabled,omitempty"`
-		Sync      bool     `json:"upstream_model_update_auto_sync_enabled,omitempty"`
-		CheckedAt int64    `json:"upstream_model_update_last_check_time,omitempty"`
-		Added     []string `json:"upstream_model_update_last_detected_models,omitempty"`
-		Removed   []string `json:"upstream_model_update_last_removed_models,omitempty"`
-		Ignored   []string `json:"upstream_model_update_ignored_models,omitempty"`
+		Check        bool     `json:"upstream_model_update_check_enabled,omitempty"`
+		Sync         bool     `json:"upstream_model_update_auto_sync_enabled,omitempty"`
+		CheckedAt    int64    `json:"upstream_model_update_last_check_time,omitempty"`
+		Added        []string `json:"upstream_model_update_last_detected_models,omitempty"`
+		Removed      []string `json:"upstream_model_update_last_removed_models,omitempty"`
+		Ignored      []string `json:"upstream_model_update_ignored_models,omitempty"`
+		BillingRatio *float64 `json:"billing_ratio,omitempty"`
 	}
 	if raw == "" || common.UnmarshalJsonStr(raw, &updates) != nil {
 		return ""

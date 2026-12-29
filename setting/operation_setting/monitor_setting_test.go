@@ -1,8 +1,11 @@
 package operation_setting
 
 import (
+	"sync"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -88,4 +91,40 @@ func TestValidateChannelTestConcurrency(t *testing.T) {
 	assert.Error(t, ValidateChannelTestConcurrency("0"))
 	assert.Error(t, ValidateChannelTestConcurrency("33"))
 	assert.Error(t, ValidateChannelTestConcurrency("1.5"))
+}
+
+func TestChannelBillingRatioOptionDefaultValidationAndConcurrency(t *testing.T) {
+	orig := quotaSetting
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		quotaSetting = orig
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	assert.False(t, IsChannelBillingRatioEnabled(), "default must be false")
+	exported := config.GlobalConfig.ExportAllConfigs()
+	assert.Equal(t, "false", exported[ChannelBillingRatioEnabledOptionKey])
+
+	require.NoError(t, ValidateQuotaOption(ChannelBillingRatioEnabledOptionKey, "true"))
+	require.NoError(t, ValidateQuotaOption(ChannelBillingRatioEnabledOptionKey, "false"))
+	assert.Error(t, ValidateQuotaOption(ChannelBillingRatioEnabledOptionKey, "not-a-bool"))
+
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Go(func() {
+			for j := range 50 {
+				if (i+j)%2 == 0 {
+					common.OptionMapRWMutex.Lock()
+					_ = config.UpdateConfigFromMap(&quotaSetting, map[string]string{
+						"channel_billing_ratio_enabled": "true",
+					})
+					common.OptionMapRWMutex.Unlock()
+				} else {
+					_ = IsChannelBillingRatioEnabled()
+				}
+			}
+		})
+	}
+	wg.Wait()
+	assert.True(t, IsChannelBillingRatioEnabled())
 }

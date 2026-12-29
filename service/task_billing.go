@@ -61,6 +61,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 	if info.PriceData.GroupRatioInfo.HasSpecialRatio {
 		other.SetPublic("user_group_ratio", info.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
+	appendGroupRatioAdminInfo(info.PriceData.GroupRatioInfo, other)
 	if info.IsModelMapped {
 		other.SetPublic("is_model_mapped", true)
 		other.SetPublic("upstream_model_name", info.UpstreamModelName)
@@ -159,7 +160,12 @@ func taskBillingOther(task *model.Task) *model.LogOther {
 		if bc.ModelRatio > 0 {
 			other.SetPublic("model_ratio", bc.ModelRatio)
 		}
-		other.SetPublic("group_ratio", bc.GroupRatio)
+		groupRatio := bc.GroupRatio
+		if bc.EffectiveGroupRatio != nil {
+			groupRatio = *bc.EffectiveGroupRatio
+		}
+		other.SetPublic("group_ratio", groupRatio)
+		appendTaskBillingRatioAdminInfo(bc, other)
 		if priceData := taskBillingContextPriceData(bc); priceData != nil {
 			for k, v := range priceData.OtherRatios() {
 				if !other.SetPublic(k, v) {
@@ -398,26 +404,36 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		return false
 	}
 
-	// 获取用户和组的倍率信息
-	group := task.Group
-	if group == "" {
-		user, err := model.GetUserById(task.UserId, false)
-		if err == nil {
-			group = user.Group
+	var finalGroupRatio float64
+	useSnapshotRatio := false
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.EffectiveGroupRatio != nil {
+		r := *bc.EffectiveGroupRatio
+		if !math.IsNaN(r) && !math.IsInf(r, 0) && r >= 0 {
+			finalGroupRatio = r
+			useSnapshotRatio = true
+		} else {
+			common.SysError(common.LogText("invalid task effective_group_ratio (%v), falling back to group ratio for task %s", r, task.TaskID))
 		}
 	}
-	if group == "" {
-		return false
-	}
-
-	groupRatio := ratio_setting.GetGroupRatio(group)
-	userGroupRatio, hasUserGroupRatio := ratio_setting.GetGroupGroupRatio(group, group)
-
-	var finalGroupRatio float64
-	if hasUserGroupRatio {
-		finalGroupRatio = userGroupRatio
-	} else {
-		finalGroupRatio = groupRatio
+	if !useSnapshotRatio {
+		// 存量旧任务回退原分组倍率逻辑
+		group := task.Group
+		if group == "" {
+			user, err := model.GetUserById(task.UserId, false)
+			if err == nil {
+				group = user.Group
+			}
+		}
+		if group == "" {
+			return false
+		}
+		groupRatio := ratio_setting.GetGroupRatio(group)
+		userGroupRatio, hasUserGroupRatio := ratio_setting.GetGroupGroupRatio(group, group)
+		if hasUserGroupRatio {
+			finalGroupRatio = userGroupRatio
+		} else {
+			finalGroupRatio = groupRatio
+		}
 	}
 
 	// 计算 OtherRatios 乘积（视频折扣、时长等）

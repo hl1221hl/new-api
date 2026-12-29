@@ -3,6 +3,7 @@ package dto
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -157,7 +158,13 @@ type ChannelOtherSettings struct {
 	// TrustZeroUsage trusts explicit all-zero upstream usageMetadata on normally
 	// completed Gemini responses instead of falling back to local token estimation.
 	TrustZeroUsage bool `json:"trust_zero_usage,omitempty"`
+	// BillingRatio overrides the group billing ratio for this channel when
+	// quota_setting.channel_billing_ratio_enabled is enabled. nil follows
+	// the group ratio; 0 explicitly marks a free channel; range is [0, MaxChannelBillingRatio].
+	BillingRatio *float64 `json:"billing_ratio,omitempty"`
 }
+
+const MaxChannelBillingRatio = 10000.0
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {
 	if s == nil || s.OpenRouterEnterprise == nil {
@@ -178,6 +185,20 @@ func (s *ChannelOtherSettings) ValidateToolLossPolicy() error {
 	default:
 		return fmt.Errorf("invalid tool_loss_policy: %s", s.ToolLossPolicy)
 	}
+}
+
+// ValidateBillingRatio validates the optional channel-level billing ratio.
+// nil means unset (follow group ratio); 0 explicitly marks a free channel;
+// values must be finite and within [0, MaxChannelBillingRatio].
+func (s *ChannelOtherSettings) ValidateBillingRatio() error {
+	if s == nil || s.BillingRatio == nil {
+		return nil
+	}
+	ratio := *s.BillingRatio
+	if math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 || ratio > MaxChannelBillingRatio {
+		return fmt.Errorf("invalid billing_ratio: %v (must be between 0 and %g)", ratio, MaxChannelBillingRatio)
+	}
+	return nil
 }
 
 const (

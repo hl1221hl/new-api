@@ -235,6 +235,10 @@ export interface LogOtherData {
     task_plugin?: TaskPluginInfo
     // Client User-Agent captured on relay logs (admin only)
     user_agent?: string
+    // Channel billing ratio metadata (admin only)
+    ratio_source?: 'channel' | 'group' | 'user_group' | string
+    channel_billing_ratio?: number
+    original_group_ratio?: number
   }
   root_info?: {
     task_plugin?: TaskPluginRuntimeInfo

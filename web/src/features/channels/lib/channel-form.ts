@@ -40,6 +40,11 @@ import {
   stringifyAdvancedCustomConfig,
   validateAdvancedCustomConfig,
 } from './advanced-custom'
+import {
+  applyBillingRatioToSettings,
+  billingRatioToFormString,
+  isOptionalBillingRatio,
+} from './channel-billing-ratio'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
@@ -295,6 +300,10 @@ export const channelFormSchema = z
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     disable_task_polling_sleep: z.boolean().optional(),
     trust_zero_usage: z.boolean().optional(), // Gemini/Vertex: trust explicit all-zero usageMetadata
+    billing_ratio: z
+      .string()
+      .optional()
+      .refine(isOptionalBillingRatio, ERROR_MESSAGES.INVALID_BILLING_RATIO),
     // Upstream model update settings (stored in settings JSON)
     upstream_model_update_check_enabled: z.boolean().optional(),
     upstream_model_update_auto_sync_enabled: z.boolean().optional(),
@@ -507,6 +516,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   ollama_openai_chat: false,
   disable_task_polling_sleep: false,
   trust_zero_usage: false,
+  billing_ratio: '',
   upstream_model_update_check_enabled: false,
   upstream_model_update_auto_sync_enabled: false,
   upstream_model_update_ignored_models: '',
@@ -596,6 +606,7 @@ export function transformChannelToFormDefaults(
   let ollamaOpenAIChat = false
   let disableTaskPollingSleep = false
   let trustZeroUsage = false
+  let billingRatio = ''
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
@@ -624,6 +635,7 @@ export function transformChannelToFormDefaults(
       ollamaOpenAIChat = parsed.ollama_openai_chat === true
       disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
       trustZeroUsage = parsed.trust_zero_usage === true
+      billingRatio = billingRatioToFormString(parsed.billing_ratio)
       upstreamModelUpdateCheckEnabled =
         parsed.upstream_model_update_check_enabled === true
       upstreamModelUpdateAutoSyncEnabled =
@@ -697,6 +709,7 @@ export function transformChannelToFormDefaults(
     ollama_openai_chat: ollamaOpenAIChat,
     disable_task_polling_sleep: disableTaskPollingSleep,
     trust_zero_usage: trustZeroUsage,
+    billing_ratio: billingRatio,
     allow_safety_identifier: allowSafetyIdentifier,
     upstream_model_update_check_enabled: upstreamModelUpdateCheckEnabled,
     upstream_model_update_auto_sync_enabled: upstreamModelUpdateAutoSyncEnabled,
@@ -769,7 +782,10 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   // Try to parse existing settings first
   if (formData.settings && formData.settings !== '{}') {
     try {
-      settingsObj = JSON.parse(formData.settings)
+      const parsed: unknown = JSON.parse(formData.settings)
+      if (isJsonObjectValue(parsed)) {
+        settingsObj = parsed
+      }
     } catch (error) {
       // eslint-disable-next-line no-console
       console.error('Failed to parse existing settings:', error)
@@ -874,6 +890,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
 
   settingsObj.disable_task_polling_sleep =
     formData.disable_task_polling_sleep === true
+
+  applyBillingRatioToSettings(settingsObj, formData.billing_ratio)
 
   // Only Gemini (24) and Vertex AI (41) adaptors support trusting explicit zero usageMetadata.
   if (formData.type === 24 || formData.type === 41) {

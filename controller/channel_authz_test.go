@@ -294,3 +294,39 @@ func TestChannelReaderResponses(t *testing.T) {
 	assert.Equal(t, "hidden-data", stored.OtherSettings)
 	assert.Equal(t, new("hidden-bad"), stored.Setting)
 }
+
+func TestChannelForReaderPreservesBillingRatio(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		raw      string
+		wantJSON string
+	}{
+		{
+			name:     "positive ratio kept while sensitive settings stripped",
+			raw:      `{"billing_ratio":1.5,"vertex_project_id":"secret-proj","plugin_config":{"secret":"x"}}`,
+			wantJSON: `{"billing_ratio":1.5}`,
+		},
+		{
+			name:     "explicit zero ratio preserved",
+			raw:      `{"billing_ratio":0,"vertex_project_id":"secret-proj"}`,
+			wantJSON: `{"billing_ratio":0}`,
+		},
+		{
+			name:     "absent ratio omitted",
+			raw:      `{"vertex_project_id":"secret-proj"}`,
+			wantJSON: `{}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := channelForReader(&model.Channel{Id: 1, Key: "sk-secret", OtherSettings: tc.raw}, false)
+			assert.Empty(t, view.Key)
+			assert.JSONEq(t, tc.wantJSON, view.OtherSettings)
+			assert.NotContains(t, view.OtherSettings, "secret")
+		})
+	}
+
+	// Editing billing_ratio still requires channel:sensitive_write.
+	origin := &model.Channel{Id: 1, OtherSettings: `{"billing_ratio":1}`}
+	updated := PatchChannel{Channel: model.Channel{Id: 1, OtherSettings: `{"billing_ratio":2}`}}
+	assert.True(t, channelHasSensitiveChanges(&updated, origin, map[string]any{"settings": updated.OtherSettings}))
+}

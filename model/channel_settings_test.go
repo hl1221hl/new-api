@@ -195,3 +195,54 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelValidateSettingsBillingRatioAndClear(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		wantErr bool
+	}{
+		{name: "empty object", raw: `{}`},
+		{name: "zero ratio", raw: `{"billing_ratio":0}`},
+		{name: "positive ratio", raw: `{"billing_ratio":2.5}`},
+		{name: "upper bound", raw: `{"billing_ratio":10000}`},
+		{name: "negative ratio", raw: `{"billing_ratio":-0.1}`, wantErr: true},
+		{name: "above upper bound", raw: `{"billing_ratio":10000.1}`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := &Channel{OtherSettings: tc.raw}
+			err := ch.ValidateSettings()
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "billing_ratio")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	// Clearing billing_ratio via GORM Updates(struct) requires "{}" rather than "".
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "channel_ratio.db")), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&Channel{}))
+
+	ch := &Channel{Type: constant.ChannelTypeOpenAI, Key: "sk-test", Name: "ch-ratio", OtherSettings: `{"billing_ratio":2.5}`}
+	require.NoError(t, db.Create(ch).Error)
+
+	// Updating with empty string is ignored by GORM Updates(struct).
+	require.NoError(t, db.Model(&Channel{Id: ch.Id}).Omit("key").Updates(&Channel{Id: ch.Id, OtherSettings: ""}).Error)
+	var afterEmpty Channel
+	require.NoError(t, db.First(&afterEmpty, ch.Id).Error)
+	require.NotNil(t, afterEmpty.GetOtherSettings().BillingRatio)
+	assert.Equal(t, 2.5, *afterEmpty.GetOtherSettings().BillingRatio)
+
+	// Updating with "{}" clears billing_ratio cleanly in DB.
+	require.NoError(t, db.Model(&Channel{Id: ch.Id}).Omit("key").Updates(&Channel{Id: ch.Id, OtherSettings: "{}"}).Error)
+	var afterCleared Channel
+	require.NoError(t, db.First(&afterCleared, ch.Id).Error)
+	assert.Equal(t, "{}", afterCleared.OtherSettings)
+	assert.Nil(t, afterCleared.GetOtherSettings().BillingRatio)
+}
