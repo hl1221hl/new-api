@@ -47,6 +47,7 @@ import {
 } from './channel-billing-ratio'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
 import { supportsResponsesWebSocket } from './responses-websocket'
+import { supportsTrustZeroUsage } from './trust-zero-usage'
 
 // ============================================================================
 // Form Validation Schema
@@ -299,7 +300,7 @@ export const channelFormSchema = z
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     disable_task_polling_sleep: z.boolean().optional(),
-    trust_zero_usage: z.boolean().optional(), // Gemini/Vertex: trust explicit all-zero usageMetadata
+    trust_zero_usage: z.boolean().optional(), // Channel-level opt-in for explicit zero token usage across text protocols
     billing_ratio: z
       .string()
       .optional()
@@ -893,8 +894,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
 
   applyBillingRatioToSettings(settingsObj, formData.billing_ratio)
 
-  // Only Gemini (24) and Vertex AI (41) adaptors support trusting explicit zero usageMetadata.
-  if (formData.type === 24 || formData.type === 41) {
+  // Match the type-only UI rule; editing routes must not discard this opt-in.
+  if (supportsTrustZeroUsage(formData.type)) {
     if (formData.trust_zero_usage === true) {
       settingsObj.trust_zero_usage = true
     } else if ('trust_zero_usage' in settingsObj) {

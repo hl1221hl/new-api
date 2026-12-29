@@ -155,8 +155,11 @@ type ChannelOtherSettings struct {
 	// off, keyed by route (see pluginkit.RelayRouteKey). Only entries that
 	// differ from the route's default are kept.
 	PluginRoutes map[string]bool `json:"plugin_routes,omitempty"`
-	// TrustZeroUsage trusts explicit all-zero upstream usageMetadata on normally
-	// completed Gemini responses instead of falling back to local token estimation.
+	// TrustZeroUsage is a channel opt-in across Chat, Responses, Messages and
+	// Gemini: trust explicit complete all-zero upstream counters only after normal
+	// completion, rather than estimating tokens. Missing usage and interrupted
+	// generations retain estimation; tool and per-request charges are unaffected.
+	// Gemini retains its existing explicit usageMetadata object compatibility.
 	TrustZeroUsage bool `json:"trust_zero_usage,omitempty"`
 	// BillingRatio overrides the group billing ratio for this channel when
 	// quota_setting.channel_billing_ratio_enabled is enabled. nil follows

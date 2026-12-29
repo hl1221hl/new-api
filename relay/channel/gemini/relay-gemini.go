@@ -254,6 +254,7 @@ func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, r
 		return *usage
 	}
 	if shouldTrustGeminiZeroUsageResponse(info, response) {
+		service.MarkTrustedZeroUsage(info)
 		return dto.Usage{}
 	}
 	usage = service.ResponseText2Usage(c, geminiResponseUsageText(response), info.UpstreamModelName, info.GetEstimatePromptTokens())
@@ -453,6 +454,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 	if !hasBillableUsageMetadata {
 		if shouldTrustGeminiZeroUsageStream(info, sawUsageMetadata, streamErr, downstreamStopped) {
+			service.MarkTrustedZeroUsage(info)
 			usage = &dto.Usage{}
 		} else {
 			if info.ReceivedResponseCount > 0 {

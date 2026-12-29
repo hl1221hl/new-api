@@ -242,6 +242,8 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		CacheCreationRatio1h:  relayInfo.PriceData.CacheCreation1hRatio,
 		CacheCreationRatio12h: relayInfo.PriceData.CacheCreation12hRatio,
 		UsageSemantic:         usageSemanticFromUsage(relayInfo, usage),
+		// Trusting zero tokens does not waive a configured per-request price.
+		FixedPriceBilling: relayInfo.PriceData.UsePrice && ShouldTrustZeroUsage(relayInfo),
 	}
 	summary.IsClaudeUsageSemantic = summary.UsageSemantic == "anthropic"
 
@@ -460,7 +462,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	billable := summary.hasBillableUsage()
 	charged, settlementAdmin := settleUsageQuota(ctx, relayInfo, originUsage, summary.Quota, billable)
-	if !billable && charged == 0 {
+	if !billable && charged == 0 && !ShouldTrustZeroUsage(relayInfo) {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 	}

@@ -16,11 +16,124 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// Explicit zeros must survive real Claude conversion/estimation paths.
+func TestTrustZeroUsageClaudeHandlers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses, types.RelayFormatGemini} {
+		for _, stream := range []bool{false, true} {
+			for _, tc := range []struct {
+				name, usage, prior, reason    string
+				disabled, truncated, wantZero bool
+			}{
+				{name: "explicit zero", wantZero: true},
+				{name: "optional null cache counter", usage: `{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":null}`, wantZero: true},
+				{name: "disabled", disabled: true},
+				{name: "missing", usage: "missing"},
+				{name: "null", usage: "null"},
+				{name: "empty", usage: "{}"},
+				{name: "missing input", usage: `{"output_tokens":0}`},
+				{name: "missing output", usage: `{"input_tokens":0}`},
+				{name: "null input", usage: `{"input_tokens":null,"output_tokens":0}`},
+				{name: "cache nonzero", usage: `{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":7}`},
+				{name: "input output cache zero", usage: `{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0}`},
+				{name: "billing nonzero", usage: `{"input_tokens":0,"output_tokens":0,"billing_usage":{"source":"oai_chat","semantic":"openai","openai_usage":{"prompt_tokens":8,"completion_tokens":4,"total_tokens":12}}}`},
+				{name: "prior output", prior: `{"output_tokens":8}`},
+				{name: "prior cache", prior: `{"cache_read_input_tokens":7}`},
+				{name: "prior thinking", prior: `{"input_tokens":0,"output_tokens":0,"output_tokens_details":{"thinking_tokens":7}}`},
+				{name: "max tokens", reason: "max_tokens"},
+				{name: "missing stop reason", reason: "missing"},
+				{name: "truncated", truncated: true},
+			} {
+				if !stream && tc.prior != "" {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s/stream=%t/%s", format, stream, tc.name), func(t *testing.T) {
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+					info := &relaycommon.RelayInfo{RelayFormat: format, OriginModelName: "any-model", IsStream: stream, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeAdvancedCustom, UpstreamModelName: "any-model", ChannelOtherSettings: dto.ChannelOtherSettings{TrustZeroUsage: !tc.disabled}}}
+					info.SetEstimatePromptTokens(100)
+					reason := "end_turn"
+					if tc.reason == "missing" {
+						reason = ""
+					} else if tc.reason != "" {
+						reason = tc.reason
+					}
+					if tc.truncated {
+						reason = ""
+					}
+					usage := tc.usage
+					if usage == "" {
+						usage = `{"input_tokens":0,"output_tokens":0}`
+					}
+					usagePart := `,"usage":` + usage
+					if usage == "missing" {
+						usagePart = ""
+					}
+					body := `{"type":"message","id":"msg_1","model":"any-model","role":"assistant","stop_reason":"` + reason + `","content":[{"type":"text","text":"hello"}]` + usagePart + `}`
+					if stream {
+						startUsage, deltaUsage := usagePart, usagePart
+						if tc.usage == "" {
+							startUsage = `,"usage":{"input_tokens":0}`
+							deltaUsage = `,"usage":{"output_tokens":0}`
+						}
+						body = `data: {"type":"message_start","message":{"id":"msg_1","model":"any-model","role":"assistant","content":[]` + startUsage + "}}\n\n" +
+							`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hello"}}` + "\n\n" +
+							`data: {"type":"content_block_stop","index":0}` + "\n\n"
+						if tc.prior != "" {
+							body += `data: {"type":"message_delta","usage":` + tc.prior + "}\n\n"
+						}
+						body += `data: {"type":"message_delta","delta":{"stop_reason":"` + reason + `"}` + deltaUsage + "}\n\n"
+						if !tc.truncated {
+							body += `data: {"type":"message_stop"}` + "\n\n"
+						}
+					}
+					response := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": []string{"application/json"}}}
+					var got *dto.Usage
+					var apiErr *types.NewAPIError
+					if stream {
+						response.Header.Set("Content-Type", "text/event-stream")
+						if format == types.RelayFormatOpenAIResponses {
+							got, apiErr = ClaudeResponsesStreamHandler(c, response, info)
+						} else {
+							got, apiErr = ClaudeStreamHandler(c, response, info)
+						}
+					} else {
+						got, apiErr = ClaudeHandler(c, response, info)
+					}
+					require.Nil(t, apiErr)
+					require.NotNil(t, got)
+					assert.Equal(t, tc.wantZero, service.ShouldTrustZeroUsage(info))
+					if tc.wantZero {
+						assert.Zero(t, got.PromptTokens)
+						assert.Zero(t, got.CompletionTokens)
+						assert.Zero(t, got.TotalTokens)
+						assert.Nil(t, got.BillingUsage)
+						assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+					} else if stream || !tc.disabled {
+						native, _ := got.BillingUsage.CanonicalUsage()
+						assert.True(t, dto.HasOpenAIUsageTokens(got) || dto.HasOpenAIUsageTokens(native), "untrusted zero must retain reported/estimated usage")
+						if tc.name == "billing nonzero" {
+							require.NotNil(t, native)
+							assert.Equal(t, 8, native.PromptTokens)
+							assert.Equal(t, 4, native.CompletionTokens)
+							assert.Equal(t, 12, native.TotalTokens)
+						}
+					}
+				})
+			}
+		}
+	}
+}
 
 func commonPointer[T any](value T) *T {
 	return &value

@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 )
 
@@ -119,13 +120,20 @@ func (s *Stream) decodeEvent(c *gin.Context, info *relaycommon.RelayInfo, data s
 	if upstream := event.GetClaudeError(); upstream != nil && upstream.Type != "" {
 		return types.WithClaudeError(*upstream, http.StatusInternalServerError)
 	}
+	if info.HasChannelMeta() && info.ChannelOtherSettings.TrustZeroUsage {
+		info.Generation.ZeroUsage.RequireFinish = true
+	}
 	if event.Type == "message_start" && event.Message != nil {
 		info.ObserveResponseModel(event.Message.Model)
+		service.ObserveExplicitZeroUsage(info, ojson.Get(data, "message.usage"), "input_tokens", "output_tokens", false)
 	}
+	service.ObserveExplicitZeroUsage(info, ojson.Get(data, "usage"), "input_tokens", "output_tokens", false)
 	if event.StopReason != "" {
+		service.ObserveZeroUsageFinish(info, event.StopReason)
 		maybeMarkClaudeRefusal(c, info, event.StopReason)
 	}
 	if event.Delta != nil && event.Delta.StopReason != nil {
+		service.ObserveZeroUsageFinish(info, *event.Delta.StopReason)
 		maybeMarkClaudeRefusal(c, info, *event.Delta.StopReason)
 	}
 	if event.Type == "message_stop" {
@@ -417,6 +425,10 @@ func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *
 // completeClaudeStreamUsage fills the usage a stream left unreported from the
 // streamed content and finalizes its billing usage.
 func completeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
+	if service.ShouldTrustZeroUsage(info) {
+		claudeInfo.Usage = &dto.Usage{UsageSemantic: dto.BillingUsageSemanticAnthropic}
+		return
+	}
 	// Claude input_tokens excludes cache reads and writes, so a fully cached
 	// prompt reports zero input; the prompt is uncounted only when the total
 	// with cache is zero as well. Zero output is uncounted only when content
@@ -491,12 +503,16 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 	info.Generation.HasOutput = claudeResponse.Completion != ""
 	info.Generation.JSONUnfinished = claudeResponse.Type == "error" || claudeResponse.StopReason == "" || claudeResponse.StopReason == "error"
+	service.ObserveExplicitZeroUsage(info, ojson.GetBytes(data, "usage"), "input_tokens", "output_tokens", false)
+	service.ObserveZeroUsageFinish(info, claudeResponse.StopReason)
 	for i := range claudeResponse.Content {
 		block := &claudeResponse.Content[i]
 		countClaudeContentBlockTools(info, block)
 		info.Generation.HasOutput = info.Generation.HasOutput || claudeBlockHasOutput(block)
 	}
-	if claudeResponse.Usage != nil {
+	if service.ShouldTrustZeroUsage(info) {
+		claudeInfo.Usage = &dto.Usage{UsageSemantic: dto.BillingUsageSemanticAnthropic}
+	} else if claudeResponse.Usage != nil {
 		recordClaudeServerToolUse(info, claudeResponse.Usage.ServerToolUse)
 		if claudeResponse.Usage.BillingUsage != nil {
 			service.EstimateForwardedOutput(info, claudeInfo.Usage, func() string {
@@ -512,6 +528,24 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 				return text.String()
 			})
 		}
+	}
+	nativeUsage, _ := claudeInfo.Usage.BillingUsage.CanonicalUsage()
+	if info.HasChannelMeta() && info.ChannelOtherSettings.TrustZeroUsage && !service.ShouldTrustZeroUsage(info) &&
+		!dto.HasOpenAIUsageTokens(claudeInfo.Usage) && !dto.HasOpenAIUsageTokens(nativeUsage) {
+		// A missing/partial usage object is not evidence for a free generation.
+		var text strings.Builder
+		text.WriteString(claudeResponse.Completion)
+		for i := range claudeResponse.Content {
+			block := &claudeResponse.Content[i]
+			text.WriteString(block.GetText())
+			if block.Thinking != nil {
+				text.WriteString(*block.Thinking)
+			}
+		}
+		fallback := service.ResponseText2Usage(c, text.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+		fallback.BillingUsage = dto.CloneBillingUsage(claudeInfo.Usage.BillingUsage)
+		claudeInfo.Usage = fallback
+		claudeInfo.Usage.UsageSemantic = dto.BillingUsageSemanticAnthropic
 	}
 
 	var responseData []byte

@@ -35,6 +35,7 @@ func ObserveChatUsage(info *relaycommon.RelayInfo, src *dto.Usage, raw ojson.Res
 		return
 	}
 	g := &info.Generation
+	ObserveExplicitZeroUsage(info, raw, "prompt_tokens", "completion_tokens", true)
 	g.Usage = dto.MergeUsageNonZero(g.Usage, src)
 	observeOpenAIUsageFields(&g.OpenAIFields, g.Usage, raw)
 }
@@ -116,6 +117,11 @@ func clearCacheRead(usage *dto.Usage) {
 // usageForSettlement 优先使用转换前的累计用量，仅用原有估算补缺失项。
 // 合并写入独立对象，避免给客户端返回的 usage 增加字段或重复计算累计快照。
 func usageForSettlement(info *relaycommon.RelayInfo, usage *dto.Usage) *dto.Usage {
+	if ShouldTrustZeroUsage(info) {
+		// Do not merge converter/local estimates or their billing_usage back in.
+		// Pricing still computes tool surcharges and fixed per-request charges.
+		return &dto.Usage{}
+	}
 	reported := info.Generation.Usage
 	if reported == nil {
 		return usage

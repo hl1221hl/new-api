@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
@@ -33,6 +34,77 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+// Settlement must refund token reservations despite downstream estimates, while
+// preserving separately priced tools and per-request charges.
+func TestTrustZeroUsageSettlement(t *testing.T) {
+	operation_setting.SetToolPriceForTest("zero_usage_tool", 2)
+	t.Cleanup(func() { operation_setting.DeleteToolPriceForTest("zero_usage_tool") })
+	for _, tc := range []struct {
+		name                                   string
+		enabled, tool, fixed, snapshot, gemini bool
+		want                                   int
+	}{
+		{name: "explicit zero refunds", enabled: true},
+		{name: "disabled retains estimate", want: 20},
+		{name: "tool surcharge retained", enabled: true, tool: true, want: 1000},
+		{name: "fixed price retained", enabled: true, fixed: true, want: 5000},
+		{name: "nonzero billing snapshot preserved", enabled: true, snapshot: true, want: 12},
+		{name: "gemini explicit zero refunds", enabled: true, gemini: true},
+		{name: "gemini fixed price retained", enabled: true, fixed: true, gemini: true, want: 5000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupTokenSettlementDB(t)
+			const id = 1081
+			const initial = 100000
+			seedUser(t, id, initial)
+			seedChannel(t, id)
+			seedToken(t, id, id, "zero-usage-token", initial)
+			ctx := newBillingTestContext(t)
+			info := &relaycommon.RelayInfo{UserId: id, TokenId: id, TokenKey: "zero-usage-token", OriginModelName: "any-model", UsingGroup: "default", UserGroup: "default", StartTime: time.Now(), RelayMode: relayconstant.RelayModeChatCompletions, RelayFormat: types.RelayFormatOpenAI, ForcePreConsume: true, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id, ChannelOtherSettings: dto.ChannelOtherSettings{TrustZeroUsage: tc.enabled}}, PriceData: hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 1, UsePrice: tc.fixed, ModelPrice: 0.01, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}}}
+			info.UserSetting.BillingPreference = "wallet_only"
+			info.UserSetting.QuotaWarningEnabled = common.GetPointer(false)
+			info.SetEstimatePromptTokens(100)
+			require.Nil(t, PreConsumeBilling(ctx, 10000, info))
+			raw := `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`
+			if tc.snapshot {
+				raw = `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"billing_usage":{"source":"oai_chat","semantic":"openai","openai_usage":{"prompt_tokens":8,"completion_tokens":4,"total_tokens":12}}}`
+			}
+			var reported dto.Usage
+			require.NoError(t, common.UnmarshalJsonStr(raw, &reported))
+			if tc.gemini {
+				MarkTrustedZeroUsage(info)
+			} else {
+				ObserveChatUsage(info, &reported, ojson.Parse(raw))
+			}
+			if tc.tool {
+				info.ResponsesUsageInfo = &relaycommon.ResponsesUsageInfo{BuiltInTools: map[string]*relaycommon.BuildInToolInfo{"zero_usage_tool": {CallCount: 1}}}
+			}
+			// Deliberately emulate both a local estimate and a converted billing snapshot.
+			estimated := &dto.Usage{PromptTokens: 17, CompletionTokens: 3, TotalTokens: 20}
+			estimated.BillingUsage = dto.NewOpenAIChatBillingUsage(estimated)
+			if !tc.snapshot {
+				info.Generation.Usage = dto.MergeUsageNonZero(info.Generation.Usage, estimated)
+			}
+			PostTextConsumeQuota(ctx, info, estimated, nil)
+			assert.Equal(t, initial-tc.want, getUserQuota(t, id))
+			assert.Equal(t, initial-tc.want, getTokenRemainQuota(t, id))
+			assert.Equal(t, tc.want, getTokenUsedQuota(t, id))
+			assert.EqualValues(t, tc.want, getChannelUsedQuota(t, id))
+			log := getLastLog(t)
+			require.NotNil(t, log)
+			assert.Equal(t, tc.want, log.Quota)
+			if tc.snapshot {
+				assert.Equal(t, 8, log.PromptTokens)
+				assert.Equal(t, 4, log.CompletionTokens)
+			} else if tc.enabled {
+				assert.Zero(t, log.PromptTokens)
+				assert.Zero(t, log.CompletionTokens)
+				assert.NotContains(t, log.Content, "Upstream returned no usage")
+			}
+		})
+	}
+}
 
 // The configured DSNs must point at isolated test databases. Each dialect runs
 // the real reservation, settlement and log paths with the same billing cases.

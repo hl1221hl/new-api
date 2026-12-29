@@ -64,6 +64,8 @@ func (a *ResponsesUsageAccumulator) Decode(data string) (*dto.ResponsesStreamRes
 func ObserveResponsesJSON(info *relaycommon.RelayInfo, response *dto.OpenAIResponsesResponse, raw []byte) {
 	info.ObserveResponseModel(response.Model)
 	status := response.StatusString()
+	info.Generation.ZeroUsage.Incomplete = status != "completed"
+	ObserveExplicitZeroUsage(info, ojson.GetBytes(raw, "usage"), "input_tokens", "output_tokens", true)
 	info.Generation.JSONUnfinished = status == "" || status == "failed" || status == "incomplete"
 	info.Generation.HasOutput = responsesHaveOutput(response, raw, "output.")
 	if responsesRejected(response) {
@@ -76,6 +78,16 @@ func ObserveResponsesJSON(info *relaycommon.RelayInfo, response *dto.OpenAIRespo
 		EstimateForwardedOutput(info, info.Generation.Usage, func() string {
 			return relayconvert.ExtractOutputTextFromResponses(response)
 		})
+	}
+	// The opt-in distinguishes absent/partial counters from a verified zero.
+	// Keep the historical disabled path unchanged, including background replies.
+	shouldEstimateMissing := status == "completed" || status == "incomplete" || info.Generation.HasOutput
+	if info.HasChannelMeta() && info.ChannelOtherSettings.TrustZeroUsage && !ShouldTrustZeroUsage(info) &&
+		shouldEstimateMissing && !dto.HasOpenAIUsageTokens(effectiveBillingUsage(info.Generation.Usage)) {
+		u := info.Generation.Usage
+		u.PromptTokens = info.GetEstimatePromptTokens()
+		u.CompletionTokens = tokenkit.Count(info.GetUpstreamModelName(), relayconvert.ExtractOutputTextFromResponses(response))
+		u.TotalTokens = u.PromptTokens + u.CompletionTokens
 	}
 	var tools responsesToolUsage
 	tools.observeTerminal(info, response, raw)
@@ -289,6 +301,7 @@ func (a *ResponsesUsageAccumulator) Observe(event *dto.ResponsesStreamResponse, 
 		// Usage snapshots are cumulative. Some providers report the
 		// prompt before a terminal event that omits usage or never arrives.
 		if src := event.Response.Usage; src != nil {
+			ObserveExplicitZeroUsage(a.info, ojson.GetBytes(raw, "response.usage"), "input_tokens", "output_tokens", true)
 			ApplyResponsesUsage(a.usage, src)
 			observeOpenAIUsageFields(&a.info.Generation.OpenAIFields, a.usage, ojson.GetBytes(raw, "response.usage"))
 		}
@@ -354,6 +367,11 @@ func (a *ResponsesUsageAccumulator) FinishBuffered(buffered *dto.OpenAIResponses
 	// disconnects, so completed tool usage is retained even without a terminal.
 	if !a.tools.committed {
 		a.tools.images.Commit(a.info)
+	}
+	if ShouldTrustZeroUsage(a.info) {
+		a.usage = &dto.Usage{}
+		a.info.Generation.Usage = a.usage
+		return a.usage
 	}
 	if a.usage.CompletionTokens == 0 {
 		output := a.outputText.String()

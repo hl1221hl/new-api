@@ -86,11 +86,33 @@ type TokenCountMeta struct {
 // 无法识别的协议保持零值，不能仅凭零输出 Token 判定生成失败。
 type GenerationFacts struct {
 	Usage             *dto.Usage
+	ZeroUsage         ExplicitZeroUsageFacts
 	OpenAIFields      OpenAIUsageFields
 	HasOutput         bool
 	JSONUnfinished    bool
 	DownstreamStopped bool
 	toolCalls         map[string]struct{}
+}
+
+// ExplicitZeroUsageFacts preserves wire-field presence independently of DTO zero
+// values and local estimates. Any non-zero snapshot or truncated finish vetoes
+// the channel opt-in for the entire attempt, including nested billing_usage.
+type ExplicitZeroUsageFacts struct {
+	Fields     uint8
+	Required   uint8
+	NonZero    bool
+	Incomplete bool
+	// RequireFinish and SawFinish ensure protocols whose stream terminator
+	// carries no stop reason (such as Claude message_stop) still observed a
+	// valid normal stop reason before trusting zero usage.
+	RequireFinish bool
+	SawFinish     bool
+	// Trusted marks protocol-specific explicit-zero verification (such as
+	// Gemini usageMetadata) so settlement shares one ShouldTrustZeroUsage gate.
+	Trusted bool
+	// ChatChoices tracks every observed upstream choice, not just the first
+	// terminal; an unfinished sibling makes an otherwise clean EOF truncated.
+	ChatChoices map[int]bool
 }
 
 // OpenAIUsageFields 记录原文中实际出现的字段。DTO 中缺失和显式 0 都会变成 int(0)。

@@ -53,6 +53,9 @@ type HarnessProps = {
   channelType?: number
   layout?: 'stacked' | 'inline'
   values?: Partial<ChannelFormValues>
+  updatedAdvancedCustom?: string
+  sensitiveLocked?: boolean
+  disabled?: boolean
   confirm: (kind: PassthroughKind) => Promise<boolean>
   onSave?: (values: ChannelFormValues) => void
 }
@@ -84,11 +87,21 @@ function QuickOptionsHarness(props: HarnessProps) {
           >
             <ChannelQuickOptions
               channelType={channelType}
-              sensitiveLocked={false}
-              disabled={false}
+              sensitiveLocked={props.sensitiveLocked ?? false}
+              disabled={props.disabled ?? false}
               layout={props.layout}
               confirmEnablePassthrough={props.confirm}
             />
+            {props.updatedAdvancedCustom !== undefined && (
+              <button
+                type='button'
+                onClick={() =>
+                  form.setValue('advanced_custom', props.updatedAdvancedCustom)
+                }
+              >
+                Update routes
+              </button>
+            )}
             <button type='submit'>Save</button>
           </form>
         </Form>
@@ -454,9 +467,212 @@ describe('responses websocket quick option', () => {
 
 describe('trust zero usage quick option', () => {
   const TRUST_ZERO_SWITCH = { name: /Trust zero usage/ }
+  const geminiRoute = {
+    incoming_path: '/v1beta/models/{model}:generateContent',
+    upstream_path: '/v1beta/models/{model}:generateContent',
+    converter: 'none',
+  }
 
-  test.each([24, 41])(
-    'shows the switch on Gemini/Vertex channel type %i and toggles it',
+  test('keeps the channel setting when routes change or are removed', async () => {
+    const user = userEvent.setup()
+    const saved: ChannelFormValues[] = []
+    render(
+      <QuickOptionsHarness
+        channelType={CHANNEL_TYPE_ADVANCED_CUSTOM}
+        values={{
+          advanced_custom: JSON.stringify({ advanced_routes: [geminiRoute] }),
+          trust_zero_usage: true,
+          settings: JSON.stringify({ trust_zero_usage: true }),
+        }}
+        updatedAdvancedCustom={JSON.stringify({ advanced_routes: [] })}
+        confirm={() => Promise.resolve(true)}
+        onSave={(values) => saved.push(values)}
+      />
+    )
+    expect(screen.getByRole('switch', TRUST_ZERO_SWITCH)).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Update routes' }))
+    expect(screen.getByRole('switch', TRUST_ZERO_SWITCH)).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(saved).toHaveLength(1))
+    const payload = transformFormDataToUpdatePayload(saved[0], 113)
+    expect(JSON.parse(payload.settings ?? '{}').trust_zero_usage).toBe(true)
+  })
+
+  test.each(['stacked', 'inline'] as const)(
+    'shows and saves the switch for a Gemini native custom route in %s layout',
+    async (layout) => {
+      const user = userEvent.setup()
+      const saved: ChannelFormValues[] = []
+      const advancedCustom = { advanced_routes: [geminiRoute] }
+      render(
+        <QuickOptionsHarness
+          channelType={CHANNEL_TYPE_ADVANCED_CUSTOM}
+          layout={layout}
+          values={{ advanced_custom: JSON.stringify(advancedCustom) }}
+          confirm={() => Promise.resolve(true)}
+          onSave={(values) => saved.push(values)}
+        />
+      )
+      const toggle = screen.getByRole('switch', TRUST_ZERO_SWITCH)
+      expect(toggle).not.toBeChecked()
+      await user.click(toggle)
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(saved).toHaveLength(1))
+      for (const payload of [
+        transformFormDataToCreatePayload(saved[0]).channel,
+        transformFormDataToUpdatePayload(saved[0], 113),
+      ]) {
+        const settings = JSON.parse(payload.settings ?? '{}')
+        expect(settings.trust_zero_usage).toBe(true)
+        expect(settings.advanced_custom.advanced_routes).toEqual(
+          expect.arrayContaining([expect.objectContaining(geminiRoute)])
+        )
+      }
+    }
+  )
+
+  test.each([
+    {
+      incoming_path: '/v1/chat/completions',
+      upstream_path: '/v1beta/models/{model}:generateContent',
+      converter: 'openai_chat_completions_to_gemini_generate_content',
+    },
+    {
+      incoming_path: '/v1/responses',
+      upstream_path: '/v1beta/models/{model}:generateContent',
+      converter: 'openai_responses_to_gemini_generate_content',
+    },
+  ])(
+    'shows the switch for a converter targeting Gemini: $converter',
+    (route) => {
+      render(
+        <QuickOptionsHarness
+          channelType={CHANNEL_TYPE_ADVANCED_CUSTOM}
+          values={{
+            advanced_custom: JSON.stringify({ advanced_routes: [route] }),
+          }}
+          confirm={() => Promise.resolve(true)}
+        />
+      )
+      expect(screen.getByRole('switch', TRUST_ZERO_SWITCH)).toBeInTheDocument()
+    }
+  )
+
+  test.each([
+    { advanced_routes: [] },
+    {
+      advanced_routes: [
+        {
+          incoming_path: '/v1/chat/completions',
+          upstream_path: '/v1/chat/completions',
+          converter: 'none',
+        },
+      ],
+    },
+    {
+      advanced_routes: [
+        {
+          incoming_path: '/v1/responses',
+          upstream_path: '/v1/responses',
+          converter: 'none',
+        },
+      ],
+    },
+    {
+      advanced_routes: [
+        {
+          incoming_path: '/v1/messages',
+          upstream_path: '/v1/messages',
+          converter: 'none',
+        },
+      ],
+    },
+    {
+      advanced_routes: [
+        {
+          ...geminiRoute,
+          upstream_path: '/v1/responses',
+          converter: 'gemini_generate_content_to_openai_responses',
+        },
+      ],
+    },
+    {
+      advanced_routes: [
+        {
+          incoming_path: '/v1/chat/completions',
+          upstream_path: '/v1/responses',
+          converter: 'openai_chat_completions_to_openai_responses',
+          models: ['gemini-4-neon'],
+          auth: { type: 'header', name: 'X-Provider-Auth', value: '{api_key}' },
+        },
+      ],
+    },
+  ])(
+    'shows and saves the channel setting without a Gemini response route: %j',
+    (config) => {
+      const advancedCustom = JSON.stringify(config)
+      render(
+        <QuickOptionsHarness
+          channelType={CHANNEL_TYPE_ADVANCED_CUSTOM}
+          values={{ advanced_custom: advancedCustom, trust_zero_usage: true }}
+          confirm={() => Promise.resolve(true)}
+        />
+      )
+      expect(screen.getByRole('switch', TRUST_ZERO_SWITCH)).toBeChecked()
+      const formValues: ChannelFormValues = {
+        ...CHANNEL_FORM_DEFAULT_VALUES,
+        type: CHANNEL_TYPE_ADVANCED_CUSTOM,
+        advanced_custom: advancedCustom,
+        trust_zero_usage: true,
+        settings: JSON.stringify({
+          trust_zero_usage: true,
+          provider_metadata: 'preserve',
+        }),
+      }
+      for (const payload of [
+        transformFormDataToCreatePayload(formValues).channel,
+        transformFormDataToUpdatePayload(formValues, 113),
+      ]) {
+        const settings = JSON.parse(payload.settings ?? '{}')
+        expect(settings.trust_zero_usage).toBe(true)
+        expect(settings.provider_metadata).toBe('preserve')
+        expect(settings.advanced_custom.advanced_routes).toHaveLength(
+          config.advanced_routes.length
+        )
+        for (const [index, route] of config.advanced_routes.entries()) {
+          expect(settings.advanced_custom.advanced_routes[index]).toEqual(
+            expect.objectContaining(route)
+          )
+          // Disabled passthrough is omitted by the existing route normalizer.
+          expect(
+            settings.advanced_custom.advanced_routes[index]
+              .pass_through_body_enabled
+          ).not.toBe(true)
+        }
+      }
+    }
+  )
+
+  test.each([{ sensitiveLocked: true }, { disabled: true }])(
+    'prevents changing the custom channel setting when controls are locked: %j',
+    async (locked) => {
+      const user = userEvent.setup()
+      render(
+        <QuickOptionsHarness
+          channelType={CHANNEL_TYPE_ADVANCED_CUSTOM}
+          {...locked}
+          confirm={() => Promise.resolve(true)}
+        />
+      )
+      const toggle = screen.getByRole('switch', TRUST_ZERO_SWITCH)
+      expect(toggle).toHaveAttribute('aria-disabled', 'true')
+      await user.click(toggle)
+      expect(toggle).not.toBeChecked()
+    }
+  )
+
+  test.each([24, 41, CHANNEL_TYPE_SUB2API, CHANNEL_TYPE_NEW_API])(
+    'shows the switch on Gemini-capable channel type %i and toggles it',
     async (channelType) => {
       const user = userEvent.setup()
       const saved: ChannelFormValues[] = []
@@ -478,7 +694,7 @@ describe('trust zero usage quick option', () => {
     }
   )
 
-  test('hides the switch on non-Gemini channel types', () => {
+  test('hides the switch on channel types outside the supported type list', () => {
     render(
       <QuickOptionsHarness
         channelType={14}
@@ -490,20 +706,35 @@ describe('trust zero usage quick option', () => {
     ).not.toBeInTheDocument()
   })
 
-  test.each([true, false])(
-    'trust_zero_usage %s survives create, update and reload, and is omitted when off',
-    (enabled) => {
+  test.each(
+    [
+      24,
+      41,
+      CHANNEL_TYPE_ADVANCED_CUSTOM,
+      CHANNEL_TYPE_SUB2API,
+      CHANNEL_TYPE_NEW_API,
+    ].flatMap((channelType) =>
+      [true, false].map((enabled) => ({ channelType, enabled }))
+    )
+  )(
+    'trust_zero_usage $enabled survives create, update and reload for type $channelType',
+    ({ channelType, enabled }) => {
       const channel = channelSchema.parse({
         id: 79,
         name: 'Gemini channel',
-        type: 24,
+        type: channelType,
         key: '',
         status: 1,
         created_time: 0,
         test_time: 0,
         response_time: 0,
         balance_updated_time: 0,
-        settings: JSON.stringify(enabled ? { trust_zero_usage: true } : {}),
+        settings: JSON.stringify({
+          ...(enabled ? { trust_zero_usage: true } : {}),
+          ...(channelType === CHANNEL_TYPE_ADVANCED_CUSTOM
+            ? { advanced_custom: { advanced_routes: [geminiRoute] } }
+            : {}),
+        }),
       })
       const values = transformChannelToFormDefaults(channel)
       expect(values.trust_zero_usage).toBe(enabled)

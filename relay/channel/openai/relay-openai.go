@@ -177,7 +177,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
-	if !containStreamUsage {
+	if service.ShouldTrustZeroUsage(info) {
+		usage = &dto.Usage{}
+		containStreamUsage = true
+	} else if !containStreamUsage {
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usage.CompletionTokens += toolCount * 7
 	} else {
@@ -223,6 +226,7 @@ func observeChatFinishReason(info *relaycommon.RelayInfo, reason *string) {
 	if reason == nil || *reason == "" {
 		return
 	}
+	service.ObserveZeroUsageFinish(info, *reason)
 	if *reason == "error" {
 		info.StreamStatus.MarkFailed("", "", 0)
 		return
@@ -241,6 +245,13 @@ func ObserveChatStreamOutcome(info *relaycommon.RelayInfo, data string) *chatStr
 		return nil
 	}
 	for _, choice := range frame.Choices {
+		if info.HasChannelMeta() && info.ChannelOtherSettings.TrustZeroUsage {
+			if info.Generation.ZeroUsage.ChatChoices == nil {
+				info.Generation.ZeroUsage.ChatChoices = make(map[int]bool)
+			}
+			finished := choice.FinishReason != nil && *choice.FinishReason != ""
+			info.Generation.ZeroUsage.ChatChoices[choice.Index] = info.Generation.ZeroUsage.ChatChoices[choice.Index] || finished
+		}
 		info.Generation.HasOutput = info.Generation.HasOutput || hasNonEmptyJSONValue(choice.Text) || choice.Delta.hasOutput()
 		observeChatFinishReason(info, choice.FinishReason)
 	}
@@ -343,6 +354,10 @@ func ObserveChatOutcome(c *gin.Context, info *relaycommon.RelayInfo, responseBod
 	info.Generation.JSONUnfinished = true
 	info.Generation.HasOutput = service.UsageHasOutputTokens(usage)
 	for _, choice := range choices {
+		service.ObserveZeroUsageFinish(info, choice.FinishReason)
+		if choice.FinishReason == "" {
+			info.Generation.ZeroUsage.Incomplete = true
+		}
 		if text, _ := choice.Message.Content.(string); text != "" || choice.Message.GetReasoningContent() != "" {
 			info.Generation.HasOutput = true
 		}
@@ -394,7 +409,9 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	usageModified := false
-	if simpleResponse.Usage.PromptTokens == 0 {
+	if service.ShouldTrustZeroUsage(info) {
+		simpleResponse.Usage = dto.Usage{}
+	} else if simpleResponse.Usage.PromptTokens == 0 {
 		completionTokens := simpleResponse.Usage.CompletionTokens
 		if completionTokens == 0 {
 			for _, choice := range simpleResponse.Choices {

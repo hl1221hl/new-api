@@ -28,6 +28,274 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// These exercise real handlers, including both Chat-to-Responses return paths.
+func TestTrustZeroUsageOpenAIHandlers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const chatZero = `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}`
+	const responseZero = `{"input_tokens":0,"output_tokens":0,"total_tokens":0}`
+	for _, protocol := range []string{"chat", "responses-via-chat", "responses", "chat-via-responses", "buffered-chat-via-responses"} {
+		for _, stream := range []bool{false, true} {
+			if protocol == "buffered-chat-via-responses" && !stream {
+				continue
+			}
+			for _, tc := range []struct {
+				name, usage, prior, finish    string
+				disabled, truncated, wantZero bool
+			}{
+				{name: "complete zero", wantZero: true},
+				{name: "optional null detail counters", usage: `{"prompt_tokens":0,"input_tokens":0,"completion_tokens":0,"output_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":null},"completion_tokens_details":{"reasoning_tokens":null}}`, wantZero: true},
+				{name: "disabled", disabled: true},
+				{name: "missing", usage: "missing"},
+				{name: "null", usage: "null"},
+				{name: "empty", usage: "{}"},
+				{name: "missing input", usage: `{"completion_tokens":0,"output_tokens":0,"total_tokens":0}`},
+				{name: "null input", usage: `{"prompt_tokens":null,"input_tokens":null,"completion_tokens":0,"output_tokens":0,"total_tokens":0}`},
+				{name: "missing output", usage: `{"prompt_tokens":0,"input_tokens":0,"total_tokens":0}`},
+				{name: "missing total", usage: `{"prompt_tokens":0,"input_tokens":0,"completion_tokens":0,"output_tokens":0}`},
+				{name: "cache only nonzero", usage: `{"prompt_tokens":0,"input_tokens":0,"completion_tokens":0,"output_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":8}}`},
+				{name: "reasoning nonzero", usage: `{"prompt_tokens":0,"input_tokens":0,"completion_tokens":0,"output_tokens":0,"total_tokens":0,"completion_tokens_details":{"reasoning_tokens":8}}`},
+				{name: "input output cache zero", usage: `{"prompt_tokens":10,"input_tokens":10,"completion_tokens":5,"output_tokens":5,"total_tokens":15,"prompt_tokens_details":{"cached_tokens":0}}`},
+				{name: "billing snapshot nonzero", usage: `{"prompt_tokens":0,"input_tokens":0,"completion_tokens":0,"output_tokens":0,"total_tokens":0,"billing_usage":{"source":"oai_chat","semantic":"openai","openai_usage":{"prompt_tokens":6,"completion_tokens":3,"total_tokens":9}}}`},
+				{name: "prior cache survives terminal zero", prior: `{"prompt_tokens":0,"input_tokens":0,"completion_tokens":0,"output_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":8}}`},
+				{name: "prior billing survives terminal zero", prior: `{"billing_usage":{"source":"oai_chat","semantic":"openai","openai_usage":{"prompt_tokens":6,"completion_tokens":3,"total_tokens":9}}}`},
+				{name: "truncated", truncated: true},
+				{name: "incomplete", finish: "incomplete"},
+			} {
+				if !stream && tc.prior != "" {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s/stream=%t/%s", protocol, stream, tc.name), func(t *testing.T) {
+					w := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(w)
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+					info := &relaycommon.RelayInfo{OriginModelName: "any-model", RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions, IsStream: stream, DisablePing: true, StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeAdvancedCustom, UpstreamModelName: "any-model", ChannelOtherSettings: dto.ChannelOtherSettings{TrustZeroUsage: !tc.disabled}}}
+					info.SetEstimatePromptTokens(100)
+					zero := responseZero
+					if protocol == "chat" || protocol == "responses-via-chat" {
+						zero = chatZero
+					}
+					usage := cmp.Or(tc.usage, zero)
+					prior := tc.prior
+					if protocol != "chat" && protocol != "responses-via-chat" {
+						// Responses uses input/output detail names, not Chat detail names.
+						usage = strings.ReplaceAll(usage, "prompt_tokens_details", "input_tokens_details")
+						usage = strings.ReplaceAll(usage, "completion_tokens_details", "output_tokens_details")
+						prior = strings.ReplaceAll(prior, "prompt_tokens_details", "input_tokens_details")
+					}
+					usagePart := `,"usage":` + usage
+					if usage == "missing" {
+						usagePart = ""
+					}
+					finish := "completed"
+					if tc.finish != "" {
+						finish = tc.finish
+					}
+					if tc.truncated {
+						finish = "in_progress"
+					}
+					var body string
+					if protocol == "chat" || protocol == "responses-via-chat" {
+						finish = "stop"
+						if tc.finish != "" {
+							finish = "length"
+						}
+						if tc.truncated {
+							finish = ""
+						}
+						if stream {
+							body = `data: {"choices":[{"index":0,"delta":{"content":"hello"}}]}` + "\n\n"
+							if tc.prior != "" {
+								body += `data: {"choices":[],"usage":` + prior + "}\n\n"
+							}
+							body += `data: {"choices":[{"index":0,"delta":{},"finish_reason":"` + finish + `"}]` + usagePart + "}\n\n"
+							if !tc.truncated {
+								body += "data: [DONE]\n\n"
+							}
+						} else {
+							body = `{"choices":[{"message":{"content":"hello"},"finish_reason":"` + finish + `"}]` + usagePart + `}`
+						}
+					} else {
+						output := `"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}]`
+						if stream {
+							body = `data: {"type":"response.output_text.delta","delta":"hello"}` + "\n\n"
+							if tc.prior != "" {
+								body += `data: {"type":"response.in_progress","response":{"usage":` + prior + "}}\n\n"
+							}
+							kind := "response." + finish
+							if tc.truncated {
+								kind, finish = "response.in_progress", "in_progress"
+							}
+							body += `data: {"type":"` + kind + `","response":{"status":"` + finish + `",` + output + usagePart + "}}\n\n"
+						} else {
+							body = `{"status":"` + finish + `",` + output + usagePart + `}`
+						}
+					}
+					response := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": []string{"application/json"}}}
+					if stream {
+						response.Header.Set("Content-Type", "text/event-stream")
+					}
+					var got *dto.Usage
+					var apiErr *types.NewAPIError
+					switch protocol {
+					case "chat":
+						if stream {
+							got, apiErr = OaiStreamHandler(c, info, response)
+						} else {
+							got, apiErr = OpenaiHandler(c, info, response)
+						}
+					case "responses":
+						info.RelayFormat, info.RelayMode = types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses
+						if stream {
+							got, apiErr = OaiResponsesStreamHandler(c, info, response)
+						} else {
+							got, apiErr = OaiResponsesHandler(c, info, response)
+						}
+					case "responses-via-chat":
+						info.RelayFormat, info.RelayMode = types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses
+						if stream {
+							got, apiErr = OaiChatToResponsesStreamHandler(c, info, response)
+						} else {
+							got, apiErr = OaiChatToResponsesHandler(c, info, response)
+						}
+					case "chat-via-responses":
+						if stream {
+							got, apiErr = OaiResponsesToChatStreamHandler(c, info, response)
+						} else {
+							got, apiErr = OaiResponsesToChatHandler(c, info, response)
+						}
+					case "buffered-chat-via-responses":
+						got, apiErr = OaiResponsesToChatBufferedStreamHandler(c, info, response)
+					}
+					require.Nil(t, apiErr)
+					require.NotNil(t, got)
+					assert.Equal(t, tc.wantZero, service.ShouldTrustZeroUsage(info))
+					if tc.name == "prior billing survives terminal zero" {
+						require.NotNil(t, info.Generation.Usage)
+						native, _ := info.Generation.Usage.BillingUsage.CanonicalUsage()
+						require.NotNil(t, native)
+						assert.Equal(t, 6, native.PromptTokens)
+						assert.Equal(t, 3, native.CompletionTokens)
+						assert.Equal(t, 9, native.TotalTokens)
+					}
+					if tc.name == "prior cache survives terminal zero" {
+						require.NotNil(t, info.Generation.Usage)
+						assert.Equal(t, 8, info.Generation.Usage.PromptTokensDetails.CachedTokens)
+					}
+					if tc.wantZero {
+						assert.Zero(t, got.PromptTokens)
+						assert.Zero(t, got.CompletionTokens)
+						assert.Zero(t, got.TotalTokens)
+						assert.Nil(t, got.BillingUsage)
+						assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+						// Verify the actual client payload as well as the handler return value.
+						for line := range strings.SplitSeq(w.Body.String(), "\n") {
+							line = strings.TrimPrefix(line, "data: ")
+							if !strings.HasPrefix(line, "{") {
+								continue
+							}
+							var wire struct {
+								Usage    *dto.Usage                   `json:"usage"`
+								Response *dto.OpenAIResponsesResponse `json:"response"`
+							}
+							require.NoError(t, common.UnmarshalJsonStr(line, &wire))
+							assert.False(t, dto.HasOpenAIUsageTokens(wire.Usage))
+							if wire.Response != nil {
+								assert.False(t, dto.HasOpenAIUsageTokens(wire.Response.Usage))
+							}
+						}
+					} else if !tc.disabled || protocol != "responses" || stream {
+						native, _ := got.BillingUsage.CanonicalUsage()
+						assert.True(t, dto.HasOpenAIUsageTokens(got) || dto.HasOpenAIUsageTokens(native), "untrusted zero must retain reported/estimated usage")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestObserveResponsesJSONTrustZeroUsageNonTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       string
+		outputJSON   string
+		wantEstimate bool
+	}{
+		{name: "queued background reply stays zero", status: "queued", outputJSON: `[]`, wantEstimate: false},
+		{name: "in_progress background reply stays zero", status: "in_progress", outputJSON: `[]`, wantEstimate: false},
+		{name: "empty failed reply stays zero", status: "failed", outputJSON: `[]`, wantEstimate: false},
+		{name: "completed without usage still estimates", status: "completed", outputJSON: `[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]`, wantEstimate: true},
+		{name: "incomplete without usage still estimates", status: "incomplete", outputJSON: `[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]`, wantEstimate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{
+				OriginModelName: "any-model",
+				RelayFormat:     types.RelayFormatOpenAIResponses,
+				RelayMode:       relayconstant.RelayModeResponses,
+				ChannelMeta: &relaycommon.ChannelMeta{
+					UpstreamModelName:    "any-model",
+					ChannelOtherSettings: dto.ChannelOtherSettings{TrustZeroUsage: true},
+				},
+			}
+			info.SetEstimatePromptTokens(100)
+			raw := []byte(`{"id":"resp_1","object":"response","model":"any-model","status":"` + tc.status + `","output":` + tc.outputJSON + `}`)
+			var resp dto.OpenAIResponsesResponse
+			require.NoError(t, common.Unmarshal(raw, &resp))
+			service.ObserveResponsesJSON(info, &resp, raw)
+			require.NotNil(t, info.Generation.Usage)
+			if tc.wantEstimate {
+				assert.Greater(t, info.Generation.Usage.PromptTokens, 0)
+			} else {
+				assert.Zero(t, info.Generation.Usage.PromptTokens)
+				assert.Zero(t, info.Generation.Usage.TotalTokens)
+			}
+		})
+	}
+}
+
+func TestTrustZeroUsageChatChoices(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, convert := range []bool{false, true} {
+		for _, complete := range []bool{false, true} {
+			t.Run(fmt.Sprintf("responses=%t/all_finished=%t", convert, complete), func(t *testing.T) {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+				info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions, IsStream: true, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "any-model", ChannelOtherSettings: dto.ChannelOtherSettings{TrustZeroUsage: true}}}
+				info.SetEstimatePromptTokens(100)
+				frames := []string{`{"choices":[{"index":0,"delta":{"content":"first"}},{"index":1,"delta":{"content":"second"}}]}`, `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`}
+				if complete {
+					frames = append(frames, `{"choices":[{"index":1,"delta":{},"finish_reason":"stop"}]}`)
+				}
+				frames = append(frames, `{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`, "[DONE]")
+				body := "data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"
+				response := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": []string{"text/event-stream"}}}
+				var usage *dto.Usage
+				var apiErr *types.NewAPIError
+				if convert {
+					info.RelayFormat = types.RelayFormatOpenAIResponses
+					usage, apiErr = OaiChatToResponsesStreamHandler(c, info, response)
+				} else {
+					usage, apiErr = OaiStreamHandler(c, info, response)
+				}
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+				assert.Equal(t, complete, service.ShouldTrustZeroUsage(info))
+				if complete {
+					assert.Zero(t, usage.TotalTokens)
+					assert.False(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+				} else {
+					assert.Equal(t, 100, usage.PromptTokens)
+					assert.Positive(t, usage.TotalTokens)
+				}
+			})
+		}
+	}
+}
+
 // The next upstream read stays blocked until the scanner closes its body.
 // The channels let the downstream writer force cancellation during the final
 // callback without depending on sleeps or goroutine scheduling.
@@ -126,6 +394,7 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 		failFlush         bool
 		wantEnd           relaycommon.StreamEndReason
 		wantError         bool
+		trustZero         bool
 	}{
 		{name: "completed without upstream EOF", event: "response.completed", responseStatus: "completed", wantEnd: relaycommon.StreamEndReasonDone},
 		{name: "done alias without upstream EOF", event: "response.done", responseStatus: "completed", wantEnd: relaycommon.StreamEndReasonDone},
@@ -142,9 +411,16 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 		{name: "upstream read failure before handler returns", event: "response.completed", responseStatus: "completed", scannerError: true, wantEnd: relaycommon.StreamEndReasonScannerErr, wantError: true},
 		{name: "done with failed response", event: "response.done", responseStatus: "failed", eof: true, wantEnd: relaycommon.StreamEndReasonEOF, wantError: true},
 		{name: "done with incomplete response", event: "response.done", responseStatus: "incomplete", eof: true, wantEnd: relaycommon.StreamEndReasonEOF},
+		{name: "explicit zero clean completion", trustZero: true, event: "response.completed", responseStatus: "completed", wantEnd: relaycommon.StreamEndReasonDone},
+		{name: "explicit zero cancellation before flush", trustZero: true, event: "response.completed", responseStatus: "completed", cancel: true, cancelBeforeFlush: true, wantEnd: relaycommon.StreamEndReasonClientGone, wantError: true},
+		{name: "explicit zero scanner error", trustZero: true, event: "response.completed", responseStatus: "completed", scannerError: true, wantEnd: relaycommon.StreamEndReasonScannerErr, wantError: true},
+		{name: "explicit zero flush error", trustZero: true, event: "response.completed", responseStatus: "completed", failFlush: true, wantEnd: relaycommon.StreamEndReasonHandlerStop, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := fmt.Sprintf(`{"type":%q,"response":{"status":%q,"usage":{"input_tokens":7,"output_tokens":5,"total_tokens":12},"output":[{"id":"img_1","type":"image_generation_call","status":"completed","result":"image-data"}]}}`, tc.event, tc.responseStatus)
+			if tc.trustZero {
+				payload = strings.Replace(payload, `"input_tokens":7,"output_tokens":5,"total_tokens":12`, `"input_tokens":0,"output_tokens":0,"total_tokens":0`, 1)
+			}
 			if tc.responseStatus == "" {
 				payload = `{"type":"response.output_text.delta","delta":"hello"}`
 			}
@@ -183,7 +459,7 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 			info := &relaycommon.RelayInfo{
 				OriginModelName: "gpt-4o", IsStream: true, DisablePing: true, StartTime: time.Now(),
 				RelayFormat: types.RelayFormatOpenAIResponses,
-				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"},
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o", ChannelOtherSettings: dto.ChannelOtherSettings{TrustZeroUsage: tc.trustZero}},
 			}
 			info.SetEstimatePromptTokens(7)
 			resp := &http.Response{StatusCode: http.StatusOK, Body: upstream, Header: http.Header{"Content-Type": {"text/event-stream"}}}
@@ -196,9 +472,18 @@ func TestOaiResponsesStreamHandlerCompletionLifecycle(t *testing.T) {
 			log := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 1, 0, 1).Snapshot()["stream_status"].(map[string]any)
 			assert.Equal(t, tc.wantError, log["status"] == "error")
 			if tc.responseStatus != "" {
-				assert.Equal(t, 7, usage.PromptTokens)
-				assert.Equal(t, 5, usage.CompletionTokens)
-				assert.Equal(t, 12, usage.TotalTokens)
+				if tc.trustZero {
+					assert.Equal(t, !tc.wantError, service.ShouldTrustZeroUsage(info))
+					if tc.wantError {
+						assert.Equal(t, 7, usage.PromptTokens)
+					} else {
+						assert.Zero(t, usage.TotalTokens)
+					}
+				} else {
+					assert.Equal(t, 7, usage.PromptTokens)
+					assert.Equal(t, 5, usage.CompletionTokens)
+					assert.Equal(t, 12, usage.TotalTokens)
+				}
 				require.NotNil(t, info.ResponsesUsageInfo)
 				require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, dto.BuildInToolImageGeneration)
 				assert.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolImageGeneration].CallCount)

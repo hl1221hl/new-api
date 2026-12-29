@@ -1228,6 +1228,7 @@ func TestGeminiTrustZeroUsage(t *testing.T) {
 			})
 			require.Nil(t, apiErr)
 			require.NotNil(t, usage)
+			assert.Equal(t, tc.wantZero, service.ShouldTrustZeroUsage(info))
 			if tc.wantZero {
 				assert.Equal(t, 0, usage.PromptTokens)
 				assert.Equal(t, 0, usage.CompletionTokens)
@@ -1295,6 +1296,7 @@ func TestGeminiTrustZeroUsage(t *testing.T) {
 			usage, apiErr := GeminiTextGenerationHandler(c, info, resp)
 			require.Nil(t, apiErr)
 			require.NotNil(t, usage)
+			assert.Equal(t, tc.wantZero, service.ShouldTrustZeroUsage(info))
 			if tc.wantZero {
 				assert.Equal(t, 0, usage.PromptTokens)
 				assert.Equal(t, 0, usage.CompletionTokens)

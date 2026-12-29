@@ -36,6 +36,7 @@ import {
   setHeaderPassthrough,
 } from '../lib/header-passthrough'
 import { supportsResponsesWebSocket } from '../lib/responses-websocket'
+import { supportsTrustZeroUsage } from '../lib/trust-zero-usage'
 import type { PassthroughKind } from './dialogs/passthrough-warning-dialog'
 
 type ChannelQuickOptionsProps = {
@@ -178,12 +179,12 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       },
       disabled: sensitiveDisabled,
     })
-    if (props.channelType === 24 || props.channelType === 41) {
+    if (supportsTrustZeroUsage(props.channelType)) {
       options.push({
         key: 'trust-zero-usage',
         label: t('Trust zero usage'),
         description: t(
-          'Bill zero when a normally completed Gemini response explicitly returns all-zero usageMetadata instead of estimating locally'
+          'Trust explicit all-zero token usage from normally completed Chat, Responses, Messages and Gemini responses instead of estimating locally; missing usage is still estimated'
         ),
         checked: trustZeroUsage === true,
         warnWhenOn: true,
