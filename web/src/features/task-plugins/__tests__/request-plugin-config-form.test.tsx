@@ -371,7 +371,7 @@ test('a key field hides what is typed until the toggle shows it', async () => {
 })
 
 test('a masked password placeholder bypasses minLength/maxLength validation so other fields remain editable', async () => {
-  const boundedPlugin: TaskPlugin = {
+  const boundedPlugin: TaskPluginOption = {
     ...moderationPlugin,
     key: 'bounded-secret',
     name: 'Bounded secret',
